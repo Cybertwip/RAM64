@@ -1,0 +1,4 @@
+# Firmware Arduino UNO (ATmega328P)
+Abra `RAM64/RAM64.ino` en Arduino IDE. Seleccione UNO, conecte el arnés J1 según `../kicad/connections.csv` y use el monitor serie a 115200 baud con nueva línea. Firmware de referencia no compilado en este entorno ni probado físicamente. No conectar 18 V. Verificar la dirección I2C del MCP4726 (por defecto 0x60; depende de variante). Cualquier error I2C detiene la operación en estado seguro.
+
+Comandos `r <celda>` (0–15), `w <celda> <0–15>`, `b <bit> <0|1>`, `g <bit>`, `dump`, `refresh`, `init`. La configuración física es 16 celdas, 4 bits/celda; dirección fija, LSB primero. El software de simulación admite mapas y resoluciones adicionales. El firmware inicializa la RAM a cero al arrancar (volátil). No hay sombra digital de la carga. El valor 0 se codifica a 0.25 V. Ajustar ADC_LOW y ADC_HIGH tras medir los niveles 0 y 15 con el mismo montaje; hacer pruebas antes de utilizar la tarjeta para datos.

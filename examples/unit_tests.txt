@@ -1,0 +1,13 @@
+test_cpu (test_ram64.Test.test_cpu) ... ok
+test_leak_and_wrong_refresh (test_ram64.Test.test_leak_and_wrong_refresh) ... ok
+test_mapping (test_ram64.Test.test_mapping) ... ok
+test_pipe (test_ram64.Test.test_pipe) ... ok
+test_refresh (test_ram64.Test.test_refresh) ... ok
+test_stack (test_ram64.Test.test_stack) ... ok
+test_unused_slot (test_ram64.Test.test_unused_slot) ... ok
+test_words (test_ram64.Test.test_words) ... ok
+
+----------------------------------------------------------------------
+Ran 8 tests in 0.023s
+
+OK

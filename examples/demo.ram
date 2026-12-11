@@ -1,0 +1,20 @@
+# Programa almacenado en RAM, fetch analógico
+CPU
+ASSERT 56 8 12
+# Mapa configurable, lógico 0 -> celda 15, slot 2 (intercambio)
+WORD 0x0123456789ABCDEF
+MAP 0 15 2
+ASSERT 0 64 0x0123456789ABCDEF
+# Operaciones de pila y FIFO
+PUSH 0xA5
+PUSH 0x3C
+POP
+POP
+ENQ 0x41
+ENQ 0x42
+DEQ
+DEQ
+WORD 0xDEADBEEF01234567
+WAIT 2
+ASSERT 0 64 0xDEADBEEF01234567
+DUMP
