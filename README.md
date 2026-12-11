@@ -1,69 +1,87 @@
-# RAM64 — memoria de carga multinivel (prototipo 0.1)
+# RAM64 LAB v0.2 — ejecución de código máquina real
 
-Simulador Python 3.10+ (sin paquetes pip), CPU de 8 bits con 64 bits de RAM, CLI, FIFO binaria, esquema KiCad 8 editable y firmware Arduino UNO de referencia. **No se ha fabricado ni medido la tarjeta.** El banco físico de referencia es de 16 celdas; 8 y 7 son configuraciones de simulación que requieren conversores y caracterización adicionales.
+Laboratorio de RAM capacitiva multinivel con backend Rust sin crates externos, interfaz gráfica local en navegador y simulador de un subconjunto real de las ISA ARM64/AArch64 y x86-64. No es una CPU virtual de opcodes inventados. Se conserva la tarjeta KiCad de 16 capacitores de almacenamiento de la v0.1 (hardware/), sin cambios de circuito ni nueva validación ERC.
 
-## Ejecutar en macOS, Linux o Windows
+## Abrir en macOS
+
+Requiere Rust estable (rustc >= 1.74) y Cargo. Desde la carpeta que contiene Cargo.toml:
 
 ```sh
-python3 ram64.py gui
-python3 ram64.py demo
-python3 ram64.py cli < examples/demo.ram
-printf 'Hola RAM64\n' | python3 ram64.py pipe
-python3 ram64.py pipe < entrada.bin > salida.bin
+cargo run --release
+```
+
+Abre http://127.0.0.1:8765 si no se abre automáticamente. El servidor escucha exclusivamente en loopback. Ctrl+C lo detiene. Funciona sin npm, Python ni dependencias Cargo; la GUI está embebida en el ejecutable.
+
+Si no tienes Rust instalado, puedes usar rustup desde https://rustup.rs/ o `brew install rust`. Para probar localmente:
+
+```sh
+cargo test
+cargo run --release -- test
+```
+
+## Seleccionar un programa
+
+1. Selecciona arquitectura ARM64 (Apple Silicon) o x86-64 (Intel), o usa un objeto `.o` que detecta automáticamente la arquitectura.
+2. Selecciona el modo de memoria. Usa **Cargar ejemplo** o **Cargar archivo**.
+3. Pulsa Ejecutar o Paso / fase. Puedes editar ruido, fuga, resolución, niveles, posición física de cada bit y frecuencia de refresco.
+4. Observa los ocho bytes de RAM, voltajes por capacitor, PC, registros, operaciones ADC/DAC y trazas. El valor visual de RAM es una sonda ideal (sin efectos); los accesos CPU usan ADC con ruido y cuantización. El botón Bit=0/1 altera efectivamente la RAM, incluso el código residente. La CPU se detiene si un opcode no está implementado o si se sale de RAM.
+
+### Tres modos, no equivalentes
+
+| Modo | RAM física | Origen de instrucciones |
+| --- | --- | --- |
+| Residente | 8 bytes unificados (incluyen el programa) | Se carga una vez, después se lee exclusivamente por ADC desde la RAM. El archivo se conserva sólo para reset y metadatos. |
+| Streaming | 8 bytes compartidos | ROM externa contiene el archivo. Cada fase STAGE copia hasta 8 bytes (4 en ARM64); la fase EXEC reconstruye la instrucción desde los voltajes. Próxima ventana sobrescribe la RAM, incluyendo datos previos. |
+| ROM + RAM64 | 8 bytes de datos persistentes | Código externo de sólo lectura; LOAD/STORE acceden realmente a los capacitores. |
+
+Los registros del procesador, el contador de programa, el mapa de bits, la ROM externa y el estado eléctrico son independientes; no se contabilizan como RAM de datos. La RAM no guarda una copia digital permanente de los datos. Un programa de 8 bytes puede cargar/ejecutar código, pero no necesariamente tiene espacio libre para datos. Un programa mayor requiere ROM/streaming. La ROM se limita a 64 KiB. No se ejecutan binarios en el procesador del host. La simulación es educativa, no ABI ni SO completos: RET se interpreta como fin de programa, sin pila de retorno, registros inician en cero, no hay flags, syscalls, bibliotecas dinámicas, stack normal, SIMD ni llamadas. Instrucciones x86 >8 bytes se rechazan. No se debe usar una aplicación macOS, ELF ejecutable ni PE de Windows directamente.
+
+## Compila TU programa de Rust
+
+En `programs/return42.rs` hay un programa Rust real, autónomo, sin sistema operativo:
+
+```sh
+rustc --crate-type lib --emit=obj -C opt-level=3 -C panic=abort programs/return42.rs -o mi_programa.o
+file mi_programa.o
+```
+
+Elige `mi_programa.o` en la GUI, modo Residente. El compilador suele generar MOV + RET (ARM64 8 bytes, x86-64 6 bytes); la longitud concreta depende de la versión y flags. Si es mayor selecciona Streaming. La ISA de la función compilada tiene que pertenecer al subconjunto implementado.
+
+El archivo `programs/data.rs` es una prueba adicional experimental de LOAD/STORE a un puntero. En el simulador el argumento apunta al byte 0 (registros inicializados a cero). **Nunca ejecutes esa función con un puntero nulo en un sistema operativo real.** Puede producir instrucciones distintas según el compilador; usa el ejemplo preensamblado `*_data.o` para una secuencia conocida.
+
+Los objetos Mach-O 64 y ELF64 relocatables extraen `__TEXT,__text` / `.text.ram64_program` o `.text`, si no tienen relocaciones sobre esa sección. Entrada = byte 0 de la sección. Para otros formatos extrae tú mismo un `.bin` raw que contenga una sola rutina autónoma. La detección de arquitectura de raw usa el selector. No se incluyen headers ni se confunde el tamaño del objeto con el del código.
+
+## Ejemplos de código máquina auténticos
+
+Se incluyen fuente ensamblador, objeto Mach-O y bytes raw de cada programa, generados por Clang y llvm-objcopy y desensamblados con llvm-objdump (ver programs/disassembly.txt).
+
+| Programa | ARM64 | x86-64 | Modo | Resultado esperado |
+| --- | ---: | ---: | --- | --- |
+| return42 | 8 B | 6 B | Residente | X0/RAX=42 |
+| arithmetic | 12 B | 9 B | Streaming | X0/RAX=12 |
+| data | 24 B | 17 B | ROM + RAM64 | X0/RAX=12; X2/RDX=12; RAM=0x000000000000000C |
+
+Subconjunto ARM64: MOVZ/MOVK, MOV reg (alias ORR sin desplazamiento), ADD/SUB inmediatos y registro sin desplazamiento, LDR/STR unsigned offset de 32/64 bits, B, CBZ/CBNZ, NOP, RET X30. x86-64: MOV inmediatos de 32 bits y C7 sign-extended, MOV reg/mem con ModRM básico (sin SIB/RIP-relative), ADD/SUB/XOR en registros, JMP rel8/rel32, NOP y RET. Flags no simulados. No se pretende compatibilidad general con el código que emite cualquier compilador. El simulador rechaza instrucciones desconocidas.
+
+## Pipe de datos (Rust)
+
+```sh
+cargo build --release
+printf 'Hola RAM64\n' | target/release/ram64-lab pipe
+cat entrada.bin | target/release/ram64-lab pipe > salida.bin
 cmp entrada.bin salida.bin
-python3 -m unittest discover -s tests -v
 ```
 
-En macOS, si falta Tk, instale Python de python.org con Tk o el paquete python-tk de la misma versión de Python de Homebrew. En Linux puede requerir `python3-tk`. El modo CLI y pipe no requieren interfaz gráfica. `--realtime` sincroniza aproximadamente el CLI/demo a tiempo de pared. El GUI actualiza la simulación con reloj monotónico y permite pausarla y acelerar (la ejecución de una operación eléctrica se modela como un evento atómico; no es un simulador de tiempo real duro). El pipe usa bloques de hasta 8 bytes y no aplica espera de reloj de pared.
+El pipe pasa bloques de hasta ocho bytes por el mismo banco analógico sin guardar una copia digital persistente de la RAM. El modo pipe es CLI separado de la GUI. Su stdout es binario.
 
-## Configuraciones
+## Modelo y límites físicos
 
-```sh
-python3 ram64.py gui --bits 8 --adc-bits 12 --dac-bits 12
-python3 ram64.py demo --bits 10 --adc-bits 16 --dac-bits 16 --noise-mv 0.1 --leakage-na 0.2 --refresh-s 0.15
-python3 ram64.py gui --refresh-s 0 --leakage-na 100
-```
+Por defecto: 16 capacitores de 1 µF, 4 bits/celda, niveles 0.25–4.75 V, ADC 10/DAC 12 bits. Capacidad lógica 64 bits. Configurable hasta 7 capacitores / 10 bits por celda (70 posiciones, 64 mapeadas); este perfil idealizado usa ADC/DAC 16 bits, 0.1 mV de ruido, 0.2 nA de fuga y 150 ms entre barridos, no está demostrado físicamente. El KiCad sigue siendo el prototipo de 16 celdas; siete celdas con 10 bits/celda requieren cambiar hardware de conversión. El modelo incluye fuga RC de 10 GΩ, fuga constante, ruido normal, asentamiento de 10 ms, lectura de 0.4 ms, carga del bus 50 pF, inyección de 1 pC, refresco a partir del ADC. Tiempo del modelo = tiempo de inactividad/polling más duración simulada de operaciones; no es una medición de velocidad física. El refresco se procesa al recibir peticiones, incluso si la CPU está pausada; cerrar la pestaña detiene el avance visible y al regresar se recupera el tiempo transcurrido (hasta límite de refrescos). El control de velocidad regula fases GUI, no reloj de hardware. Si hay errores de lectura, el refresco conserva el valor erróneo; no existe ECC ni restauración automática desde un shadow digital.
 
-El primer perfil usa 16 capacitores de almacenamiento, 16 niveles (0.25 a 4.75 V, paso 300 mV), y 4 bits por celda. 8 celdas almacenan 8 bits/celda (256 niveles, 17.65 mV); 7 celdas almacenan 10 bits/celda (1024 niveles, 4.40 mV), 6 posiciones sin utilizar. No existe mínimo práctico absoluto sin fijar ruido, retención y convertidores; el máximo configurable de este prototipo es 10 bits/celda. La tensión nominal de 18 V es un límite del capacitor, no la tensión de trabajo. Se proponen capacitores de película 1 µF / 25 V (o 18 V si existen y sus características son apropiadas); alimentar únicamente a 5 V. No es RAM estática ni no volátil.
+## Estado de validación
 
-Modelo: V(D)=Vmin + D*(Vmax−Vmin)/(2^b−1). Umbral entre niveles adyacentes a mitad de camino. El ADC tiene 2^N códigos; el DAC aproxima el voltaje en incrementos VDD/2^N. La fuga se modela como I constante más aislamiento paralelo R: dV/dt=−V/(RC)−I/C. La escritura usa una aproximación exponencial RC. La lectura incluye reparto de carga con el bus, inyección aleatoria de carga, offset, ruido gaussiano y cuantización. El refresco lee y vuelve a escribir, no restaura un valor digital original. El parámetro `refresh_s` es el tiempo de reposo entre barridos (se suma la duración del barrido). Las barras del GUI son una sonda ideal, sin perturbar la carga; READ, CPU, POP y DEQ sí leen mediante el ADC simulado. Los datos únicamente se almacenan en los voltajes; contadores, mapa, registros de CPU y punteros de pila/FIFO son metadatos digitales del controlador. No se modelan todas las no idealidades: temperatura, tolerancia de C, INL/DNL, deriva de VDD, diafonía, distribución de fugas, absorción dieléctrica y carga real de ADC requieren mediciones. Los perfiles optimistas no prueban viabilidad física.
-
-### CLI / instrucciones
-
-- `WORD 0x0123456789ABCDEF`, `WORD`: escritura/lectura de palabra 64 bits.
-- `WRITE <bit_inicial> <ancho> <valor>` / `READ <bit_inicial> <ancho>`: 0..63, LSB primero. `BIT 7 1` / `GET 7` para un bit. Preserva los demás bits por lectura/modificación/escritura.
-- `MAP 0 15 2`: mueve el bit lógico 0 a celda de índice 15 (C16) y slot 2. Si está ocupado, intercambia los bits conservando sus datos por lecturas y escrituras reales. El mapa inicial es `celda=bit//b`, `slot=bit%b`.
-- `PUSH 0xA5` / `POP`: pila LIFO por defecto de 8 bits por operación; opcional `PUSH 5 3` y `POP 3`. `ENQ 65` / `DEQ`: FIFO circular de bytes. No mezclar pila y FIFO sin vaciar. Las escrituras directas comparten el mismo espacio y pueden sobrescribir datos de pila o programa.
-- `WAIT 2`, `REFRESH`, `DUMP`, `ASSERT 0 64 0x...`.
-- `CPU`: programa de ejemplo de 8 bytes (`10 07 20 05 30 07 FF 00`). Op 10 LDI, 20 ADDI, 30 STORE, 40 LOAD, 50 XORI; FF HALT. Cada instrucción se obtiene desde la RAM analógica (incluyendo el operando); la última posición (byte 7) contiene 12 al terminar. En GUI se puede ejecutar paso por paso. Los registros A, PC y el estado HALT pertenecen a la CPU externa. Programa y datos comparten los 64 bits, no se agrega RAM oculta.
-
-## Resultados reproducibles
-
-`examples/demo_result.txt`, `examples/cli_result.txt` y `examples/benchmark.csv` contienen resultados reales de Python. El benchmark realiza 100 palabras pseudoaleatorias independientes, con 2 s de retención y refresco habilitado; 6400 bits leídos por perfil. Las pruebas unitarias cubren mapa, slots libres, lectura/escritura, CPU, FIFO binaria, pila, refresco y pérdida sin refresco. No son mediciones eléctricas. Para regenerar el benchmark, ejecute `python3 benchmark.py`.
-
-## KiCad / hardware
-
-Abra `kicad/RAM64.kicad_sch` en el editor de esquemas de KiCad 8 o posterior. El archivo incluye símbolos embebidos, y `RAM64.kicad_sym` + `sym-lib-table` permiten editarlos; `connections.csv` es la tabla pin-a-pin independiente. `generate.py` regenera el esquema (UUID nuevos). Es un esquemático de referencia editable, no PCB ni Gerbers. La sintaxis estructural y la conectividad se han revisado por script; no hay KiCad CLI instalado en el entorno de generación y falta la verificación de apertura/ERC en KiCad real. Revisar también huellas con los encapsulados exactos adquiridos (en especial C1–C16), calibrar, y prototipar una sola celda antes de poblar el banco completo.
-
-| Referencia | Componente | Función |
-|---|---|---|
-| U1 | MCP4726 SOT-23-6 | DAC de 12 bits con referencia VDD |
-| U2 | TMUX1101 SOT-23-5 | Interruptor de escritura activo alto |
-| U3 | ADG706 TSSOP-28 | MUX 16:1 de baja fuga, EN activo alto |
-| U4 | MCP6002 SOIC-8 | Seguidor A para ADC, seguidor B para manejar carga del DAC y desacoplarla |
-| C1–C16 | 1 µF película ≥18 V | 16 celdas independientes |
-| C17–C20 | 100 nF | Desacoplo junto a cada IC |
-| C21 | 10 µF | Desacoplo general |
-| R1 | 1 kΩ | Limitar corriente de carga/descarga (hasta ~4.5 mA inicialmente) |
-| R2–R3 | 100 kΩ | Pull-down EN y WR durante arranque |
-| R4–R5 | 4.7 kΩ | Pull-up I2C |
-| J1 | Arnés 11 pines | Arduino UNO externo (no shield) |
-
-Se contabilizan 16 capacitores de memoria y 5 de alimentación (21 en el esquema, sin contar los del UNO). El MCP6002 contiene los dos seguidores, por eso sustituye al MCP6001 individual de un diagrama conceptual. La escritura RC de 10 ms a 1 kΩ/1 µF es nominal, ajustar según carga y medición. EN se mantiene bajo cuando se cambia dirección; WR=0 durante lectura; activar WR y EN durante escritura y desactivar primero EN. Alimentación común regulada de 5 V; ADC usa AVCC, DAC VDD; las referencias son ratiométricas idealmente. No usar un rectificador de silicio como selector directo de niveles: su caída y fuga dependen de corriente y temperatura. Para el banco, preferir película de alta resistencia de aislamiento. Mantener las pistas cortas, limpias, sin residuos, con guardas si procede. No medir nodos con instrumento de 1 MΩ: alteraría la retención; usar el buffer de lectura. Antes de fabricación validar tiempos, fuga máxima y offset en temperatura, INL/DNL, estabilidad de seguidores, capacidad de suministro, footprints y ERC. La resolución nominal de un ADC no equivale a ENOB. Un refresco defectuoso propaga errores; agregar CRC/ECC implicaría reducir capacidad útil o añadir almacenamiento.
-
-### Referencias de componentes
-- ADG706: https://www.analog.com/en/products/adg706.html
-- TMUX1101: https://www.ti.com/product/TMUX1101
-- MCP4726: https://ww1.microchip.com/downloads/en/DeviceDoc/22272C.pdf
-- MCP6002: https://www.microchip.com/en-us/product/MCP6002
-- Arduino UNO: https://docs.arduino.cc/hardware/uno-rev3/
+- Se generaron realmente los seis programas ARM64/x86-64 con Clang y se comprobó su desensamblado.
+- Se verificó la sintaxis JavaScript de la GUI con `node --check`.
+- `validation/check_samples.py` ejecuta independientemente los seis binarios con el modelo capacitivo Python previo; resultados en `validation/reference_results.txt`. Es una prueba de concepto de las instrucciones y del modelo, **no** de la implementación Rust.
+- No había `rustc` ni `cargo` en el entorno de entrega y no fue posible instalar el toolchain. El backend Rust y la integración HTTP/GUI quedan pendientes de compilar y ejecutar en tu Mac. Se incluyen pruebas Rust para verificar los seis casos, el límite físico, el remapeo y la carga de objetos.
+- Hardware conservado de v0.1: no se ha realizado un nuevo ERC ni prueba física. No hay PCB ruteada.

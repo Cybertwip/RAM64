@@ -1,5 +1,0 @@
-profile,storage_caps,bits_per_cap,adc_bits,dac_bits,noise_mV,leakage_nA,refresh_gap_s,trials,failed_words,bit_errors,bits_read
-baseline,16,4,10,12,2,2,0.5,100,0,0,6400
-8-bit,8,8,12,12,2,2,0.5,100,0,0,6400
-10-bit,7,10,16,16,2,2,0.5,100,100,1039,6400
-10-bit lower noise,7,10,16,16,0.1,0.2,0.15,100,0,0,6400
