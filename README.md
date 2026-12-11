@@ -1,87 +1,48 @@
-# RAM64 LAB v0.2 — ejecución de código máquina real
+# RAM64 · Hola mundo (v0.3)
 
-Laboratorio de RAM capacitiva multinivel con backend Rust sin crates externos, interfaz gráfica local en navegador y simulador de un subconjunto real de las ISA ARM64/AArch64 y x86-64. No es una CPU virtual de opcodes inventados. Se conserva la tarjeta KiCad de 16 capacitores de almacenamiento de la v0.1 (hardware/), sin cambios de circuito ni nueva validación ERC.
+Una interfaz local mínima: cargar programa, ejecutar, 16 medidores de voltaje y salida de texto. El programa de demostración ya viene seleccionado. No hay dependencias de Cargo.
 
-## Abrir en macOS
-
-Requiere Rust estable (rustc >= 1.74) y Cargo. Desde la carpeta que contiene Cargo.toml:
+## Ejecutar en macOS (Apple Silicon o Intel)
 
 ```sh
 cargo run --release
 ```
 
-Abre http://127.0.0.1:8765 si no se abre automáticamente. El servidor escucha exclusivamente en loopback. Ctrl+C lo detiene. Funciona sin npm, Python ni dependencias Cargo; la GUI está embebida en el ejecutable.
+Abre http://127.0.0.1:8765 si el navegador no se abre automáticamente. Pulsa **Ejecutar** para ver `Hola mundo` y **Repetir** para volver a empezar. Al seleccionar otro archivo compatible, se ejecuta automáticamente. Los medidores muestran el voltaje del modelo Rust; no son animaciones pregrabadas. La actualización es cada ~180 ms mientras la interfaz está abierta y deliberadamente lenta para la demostración.
 
-Si no tienes Rust instalado, puedes usar rustup desde https://rustup.rs/ o `brew install rust`. Para probar localmente:
+## Qué se ejecuta
+
+- Apple Silicon: `programs/arm64_hola_mundo.o` (48 bytes de código máquina).
+- Intel: `programs/x86_64_hola_mundo.o` (35 bytes de código máquina).
+- Ambos objetos Mach-O se incluyen ya ensamblados. También están sus archivos `.bin` (código puro), `.s` y el archivo fuente Rust `hola_mundo.rs`.
+
+La capacidad física sigue siendo 64 bits (ocho bytes, 16 capacitores de cuatro bits). Los programas son más grandes y por eso se conservan en una ROM externa. Cada ventana de código se escribe primero en los capacitores; la CPU decodifica los bytes reconstruidos por el ADC simulado. El código no se ejecuta directamente en macOS. La salida usa dos bloques, `Hola mun` y `do\n`: el programa coloca sus datos en registros, invoca el servicio virtual de consola, y el servicio escribe el bloque en los capacitores. En el siguiente ciclo lo lee mediante ADC y lo agrega a la consola. La salida no se obtiene de una cadena fija en la GUI. El búfer de salida y los registros CPU son externos a la RAM; no son memoria de trabajo direccionable por el programa.
+
+La RAM no aumenta para almacenar los archivos y no contiene simultáneamente instrucciones y datos: usa ventanas sucesivas. La GUI muestra únicamente las celdas físicas y su decodificación.
+
+## Compilar otro programa compatible
+
+```sh
+rustc --edition=2021 --crate-type=lib --emit=obj -C panic=abort \
+  programs/hola_mundo.rs -o mi_programa.o
+```
+
+Selecciona `mi_programa.o` desde la GUI. El ejemplo usa ensamblador integrado de Rust para asegurar el subconjunto de instrucciones implementado. Para regenerar los objetos con Clang:
+
+```sh
+sh programs/build_examples.sh
+```
+
+El cargador acepta Mach-O/ELF64 relocatable sin dependencias ni relocaciones de código, o `.bin` de una arquitectura compatible. La ISA se detecta en objetos; en `.bin` se usa la del equipo, salvo prefijo `arm64` o `x86_64`. No es un emulador de sistema completo ni ejecuta aplicaciones macOS/Linux arbitrarias. La CPU tiene un subconjunto ARM64/x86-64. La llamada virtual de consola **no** es una syscall del sistema anfitrión. ABI: W0/EAX=32 bits bajos del bloque, W2/EDX=32 bits altos, W1/ECX=número de bytes (1–8). ARM64 usa `svc #0x64`; x86-64 usa `syscall`. `ret` termina la ejecución. No ejecutar esos objetos como código nativo.
+
+## Pruebas
 
 ```sh
 cargo test
 cargo run --release -- test
+python3 validation/check_hello.py
 ```
 
-## Seleccionar un programa
+`validation/hello_results.txt` documenta la ejecución independiente de ambos binarios con el modelo capacitivo de referencia Python. Los cuatro casos pasaron: dos ejecuciones normales y dos con modificación deliberada del primer byte físico, que cambia la salida a `Xola mundo`. Los CSV contienen los voltajes de cada celda en cada paso. Se verificaron los objetos con Clang/llvm-objdump y la sintaxis JavaScript. **No se compiló ni se ejecutó el backend Rust en el entorno de generación porque rustc/cargo no estaban instalados.** Los tests de Cargo se incluyen para validar en tu equipo.
 
-1. Selecciona arquitectura ARM64 (Apple Silicon) o x86-64 (Intel), o usa un objeto `.o` que detecta automáticamente la arquitectura.
-2. Selecciona el modo de memoria. Usa **Cargar ejemplo** o **Cargar archivo**.
-3. Pulsa Ejecutar o Paso / fase. Puedes editar ruido, fuga, resolución, niveles, posición física de cada bit y frecuencia de refresco.
-4. Observa los ocho bytes de RAM, voltajes por capacitor, PC, registros, operaciones ADC/DAC y trazas. El valor visual de RAM es una sonda ideal (sin efectos); los accesos CPU usan ADC con ruido y cuantización. El botón Bit=0/1 altera efectivamente la RAM, incluso el código residente. La CPU se detiene si un opcode no está implementado o si se sale de RAM.
-
-### Tres modos, no equivalentes
-
-| Modo | RAM física | Origen de instrucciones |
-| --- | --- | --- |
-| Residente | 8 bytes unificados (incluyen el programa) | Se carga una vez, después se lee exclusivamente por ADC desde la RAM. El archivo se conserva sólo para reset y metadatos. |
-| Streaming | 8 bytes compartidos | ROM externa contiene el archivo. Cada fase STAGE copia hasta 8 bytes (4 en ARM64); la fase EXEC reconstruye la instrucción desde los voltajes. Próxima ventana sobrescribe la RAM, incluyendo datos previos. |
-| ROM + RAM64 | 8 bytes de datos persistentes | Código externo de sólo lectura; LOAD/STORE acceden realmente a los capacitores. |
-
-Los registros del procesador, el contador de programa, el mapa de bits, la ROM externa y el estado eléctrico son independientes; no se contabilizan como RAM de datos. La RAM no guarda una copia digital permanente de los datos. Un programa de 8 bytes puede cargar/ejecutar código, pero no necesariamente tiene espacio libre para datos. Un programa mayor requiere ROM/streaming. La ROM se limita a 64 KiB. No se ejecutan binarios en el procesador del host. La simulación es educativa, no ABI ni SO completos: RET se interpreta como fin de programa, sin pila de retorno, registros inician en cero, no hay flags, syscalls, bibliotecas dinámicas, stack normal, SIMD ni llamadas. Instrucciones x86 >8 bytes se rechazan. No se debe usar una aplicación macOS, ELF ejecutable ni PE de Windows directamente.
-
-## Compila TU programa de Rust
-
-En `programs/return42.rs` hay un programa Rust real, autónomo, sin sistema operativo:
-
-```sh
-rustc --crate-type lib --emit=obj -C opt-level=3 -C panic=abort programs/return42.rs -o mi_programa.o
-file mi_programa.o
-```
-
-Elige `mi_programa.o` en la GUI, modo Residente. El compilador suele generar MOV + RET (ARM64 8 bytes, x86-64 6 bytes); la longitud concreta depende de la versión y flags. Si es mayor selecciona Streaming. La ISA de la función compilada tiene que pertenecer al subconjunto implementado.
-
-El archivo `programs/data.rs` es una prueba adicional experimental de LOAD/STORE a un puntero. En el simulador el argumento apunta al byte 0 (registros inicializados a cero). **Nunca ejecutes esa función con un puntero nulo en un sistema operativo real.** Puede producir instrucciones distintas según el compilador; usa el ejemplo preensamblado `*_data.o` para una secuencia conocida.
-
-Los objetos Mach-O 64 y ELF64 relocatables extraen `__TEXT,__text` / `.text.ram64_program` o `.text`, si no tienen relocaciones sobre esa sección. Entrada = byte 0 de la sección. Para otros formatos extrae tú mismo un `.bin` raw que contenga una sola rutina autónoma. La detección de arquitectura de raw usa el selector. No se incluyen headers ni se confunde el tamaño del objeto con el del código.
-
-## Ejemplos de código máquina auténticos
-
-Se incluyen fuente ensamblador, objeto Mach-O y bytes raw de cada programa, generados por Clang y llvm-objcopy y desensamblados con llvm-objdump (ver programs/disassembly.txt).
-
-| Programa | ARM64 | x86-64 | Modo | Resultado esperado |
-| --- | ---: | ---: | --- | --- |
-| return42 | 8 B | 6 B | Residente | X0/RAX=42 |
-| arithmetic | 12 B | 9 B | Streaming | X0/RAX=12 |
-| data | 24 B | 17 B | ROM + RAM64 | X0/RAX=12; X2/RDX=12; RAM=0x000000000000000C |
-
-Subconjunto ARM64: MOVZ/MOVK, MOV reg (alias ORR sin desplazamiento), ADD/SUB inmediatos y registro sin desplazamiento, LDR/STR unsigned offset de 32/64 bits, B, CBZ/CBNZ, NOP, RET X30. x86-64: MOV inmediatos de 32 bits y C7 sign-extended, MOV reg/mem con ModRM básico (sin SIB/RIP-relative), ADD/SUB/XOR en registros, JMP rel8/rel32, NOP y RET. Flags no simulados. No se pretende compatibilidad general con el código que emite cualquier compilador. El simulador rechaza instrucciones desconocidas.
-
-## Pipe de datos (Rust)
-
-```sh
-cargo build --release
-printf 'Hola RAM64\n' | target/release/ram64-lab pipe
-cat entrada.bin | target/release/ram64-lab pipe > salida.bin
-cmp entrada.bin salida.bin
-```
-
-El pipe pasa bloques de hasta ocho bytes por el mismo banco analógico sin guardar una copia digital persistente de la RAM. El modo pipe es CLI separado de la GUI. Su stdout es binario.
-
-## Modelo y límites físicos
-
-Por defecto: 16 capacitores de 1 µF, 4 bits/celda, niveles 0.25–4.75 V, ADC 10/DAC 12 bits. Capacidad lógica 64 bits. Configurable hasta 7 capacitores / 10 bits por celda (70 posiciones, 64 mapeadas); este perfil idealizado usa ADC/DAC 16 bits, 0.1 mV de ruido, 0.2 nA de fuga y 150 ms entre barridos, no está demostrado físicamente. El KiCad sigue siendo el prototipo de 16 celdas; siete celdas con 10 bits/celda requieren cambiar hardware de conversión. El modelo incluye fuga RC de 10 GΩ, fuga constante, ruido normal, asentamiento de 10 ms, lectura de 0.4 ms, carga del bus 50 pF, inyección de 1 pC, refresco a partir del ADC. Tiempo del modelo = tiempo de inactividad/polling más duración simulada de operaciones; no es una medición de velocidad física. El refresco se procesa al recibir peticiones, incluso si la CPU está pausada; cerrar la pestaña detiene el avance visible y al regresar se recupera el tiempo transcurrido (hasta límite de refrescos). El control de velocidad regula fases GUI, no reloj de hardware. Si hay errores de lectura, el refresco conserva el valor erróneo; no existe ECC ni restauración automática desde un shadow digital.
-
-## Estado de validación
-
-- Se generaron realmente los seis programas ARM64/x86-64 con Clang y se comprobó su desensamblado.
-- Se verificó la sintaxis JavaScript de la GUI con `node --check`.
-- `validation/check_samples.py` ejecuta independientemente los seis binarios con el modelo capacitivo Python previo; resultados en `validation/reference_results.txt`. Es una prueba de concepto de las instrucciones y del modelo, **no** de la implementación Rust.
-- No había `rustc` ni `cargo` en el entorno de entrega y no fue posible instalar el toolchain. El backend Rust y la integración HTTP/GUI quedan pendientes de compilar y ejecutar en tu Mac. Se incluyen pruebas Rust para verificar los seis casos, el límite físico, el remapeo y la carga de objetos.
-- Hardware conservado de v0.1: no se ha realizado un nuevo ERC ni prueba física. No hay PCB ruteada.
+Los esquemáticos KiCad y el firmware Arduino previos están en `hardware/`, sin cambios. El circuito físico y el firmware requieren su propia validación.

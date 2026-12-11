@@ -3,20 +3,31 @@ use crate::ram::Ram;
 impl Arch{pub fn name(self)->&'static str{match self{Self::Arm64=>"arm64",Self::X64=>"x86_64"}}pub fn parse(s:&str)->Result<Self,String>{match s{"arm64"|"aarch64"=>Ok(Self::Arm64),"x86_64"|"x64"=>Ok(Self::X64),_=>Err("Arquitectura no soportada".into())}}}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]pub enum Mode{Resident,Stream,Data}
 impl Mode{pub fn name(self)->&'static str{match self{Self::Resident=>"resident",Self::Stream=>"stream",Self::Data=>"data"}}pub fn parse(s:&str)->Result<Self,String>{match s{"resident"=>Ok(Self::Resident),"stream"=>Ok(Self::Stream),"data"=>Ok(Self::Data),_=>Err("Modo inválido".into())}}}
-pub struct Cpu{pub arch:Arch,pub mode:Mode,pub rom:Vec<u8>,pub pc:usize,pub r:[u64;32],pub halted:bool,pub staged:bool,pub executed:u64,pub last:String,pub loaded:bool,pub trace:Vec<String>}
+pub struct Cpu{pub arch:Arch,pub mode:Mode,pub rom:Vec<u8>,pub pc:usize,pub r:[u64;32],pub halted:bool,pub staged:bool,pub executed:u64,pub last:String,pub loaded:bool,pub trace:Vec<String>,pub output:Vec<u8>,pending_output:Option<usize>}
 impl Cpu{
- pub fn new(arch:Arch,mode:Mode,rom:Vec<u8>)->Result<Self,String>{if rom.is_empty(){return Err("Programa vacío".into())}if mode==Mode::Resident&&rom.len()>8{return Err("Modo residente: máximo 8 bytes de código".into())}if arch==Arch::Arm64&&rom.len()%4!=0{return Err("ARM64 requiere instrucciones de 4 bytes".into())}Ok(Self{arch,mode,rom,pc:0,r:[0;32],halted:false,staged:false,executed:0,last:"Preparado".into(),loaded:false,trace:vec![]})}
+ pub fn new(arch:Arch,mode:Mode,rom:Vec<u8>)->Result<Self,String>{if rom.is_empty(){return Err("Programa vacío".into())}if mode==Mode::Resident&&rom.len()>8{return Err("Modo residente: máximo 8 bytes de código".into())}if arch==Arch::Arm64&&rom.len()%4!=0{return Err("ARM64 requiere instrucciones de 4 bytes".into())}Ok(Self{arch,mode,rom,pc:0,r:[0;32],halted:false,staged:false,executed:0,last:"Preparado".into(),loaded:false,trace:vec![],output:vec![],pending_output:None})}
  pub fn log(&mut self,s:String){self.last=s.clone();self.trace.push(s);if self.trace.len()>48{self.trace.remove(0);}}
  pub fn init(&mut self,ram:&mut Ram)->Result<(),String>{if self.mode==Mode::Resident{let mut b=[0u8;8];b[..self.rom.len()].copy_from_slice(&self.rom);ram.write(0,64,u64::from_le_bytes(b))?;}self.loaded=true;self.log(format!("LOAD {} bytes · {}",self.rom.len(),self.mode.name()));Ok(())}
- pub fn tick(&mut self,ram:&mut Ram)->Result<(),String>{if self.halted{return Ok(())}if !self.loaded{self.init(ram)?;return Ok(())}if self.executed>=100000{return Err("Límite de 100000 instrucciones".into())}if self.pc>=self.rom.len(){return Err(format!("PC 0x{:X} fuera de código",self.pc))}let len=match self.arch{Arch::Arm64=>4,Arch::X64=>8}.min(self.rom.len()-self.pc);
+ pub fn tick(&mut self,ram:&mut Ram)->Result<(),String>{if self.halted{return Ok(())}if let Some(n)=self.pending_output.take(){let data=ram.read_mem(0,n)?.to_le_bytes();self.output.extend_from_slice(&data[..n]);self.log(format!("OUTPUT {} bytes desde ADC",n));return Ok(())}if !self.loaded{self.init(ram)?;return Ok(())}if self.executed>=100000{return Err("Límite de 100000 instrucciones".into())}if self.pc>=self.rom.len(){return Err(format!("PC 0x{:X} fuera de código",self.pc))}let len=match self.arch{Arch::Arm64=>4,Arch::X64=>8}.min(self.rom.len()-self.pc);
  if self.mode==Mode::Stream&&!self.staged{let mut b=[0;8];b[..len].copy_from_slice(&self.rom[self.pc..self.pc+len]);ram.write(0,64,u64::from_le_bytes(b))?;self.staged=true;self.log(format!("STAGE PC=0x{:04X}: {} bytes → RAM",self.pc,len));return Ok(())}
  let bytes=match self.mode{Mode::Resident=>{let n=len.min(8-self.pc);ram.read_mem(self.pc as u64,n)?.to_le_bytes()},Mode::Stream=>ram.read_mem(0,len)?.to_le_bytes(),Mode::Data=>{let mut b=[0;8];b[..len].copy_from_slice(&self.rom[self.pc..self.pc+len]);b}};
  let pc=self.pc;let text=match self.arch{Arch::Arm64=>{if len<4{return Err("Instrucción ARM64 incompleta".into())}let op=u32::from_le_bytes(bytes[..4].try_into().unwrap());self.arm(op,ram)?},Arch::X64=>self.x64(&bytes[..len],ram)?};self.executed+=1;self.staged=false;self.log(format!("EXEC {:04X} · {} · r0/rax=0x{:016X}",pc,text,self.r[0]));Ok(())}
+ // Virtual console ABI: r0=low32, r2=high32, r1=length (1..8).
+ // The trap stages data in physical RAM. A separate tick reads it back through ADC.
+ fn console(&mut self,ram:&mut Ram)->Result<String,String>{
+  let n=usize::try_from(self.r[1]).map_err(|_|"Longitud de salida inválida")?;
+  if !(1..=8).contains(&n){return Err("Salida: longitud debe ser 1..8 bytes".into())}
+  if self.output.len()+n>65536{return Err("Límite de salida: 64 KiB".into())}
+  let word=(self.r[0]&0xffffffff)|((self.r[2]&0xffffffff)<<32);
+  ram.write_mem(0,8,word)?;self.pending_output=Some(n);
+  Ok(format!("OUTPUT: escritura de {} bytes en RAM",n))
+ }
  fn aget(&self,r:usize,sp:bool)->u64{if r==31&&!sp{0}else{self.r[r]}}
  fn aset(&mut self,r:usize,v:u64,sp:bool,sf:bool){if r!=31||sp{self.r[r]=if sf{v}else{v as u32 as u64}}}
  fn branch(&mut self,delta:i64)->Result<(),String>{let p=self.pc as i128+delta as i128;if p<0||p>=self.rom.len() as i128||p%4!=0{return Err("Salto ARM64 fuera del programa".into())}self.pc=p as usize;Ok(())}
  fn arm(&mut self,w:u32,ram:&mut Ram)->Result<String,String>{let sf=w>>31!=0;let rd=(w&31)as usize;let rn=((w>>5)&31)as usize;let rm=((w>>16)&31)as usize;let mut next=true;let text;
  if w==0xd65f03c0{self.halted=true;text="RET (fin)".into()}
+ else if w==0xd4000c81{text=self.console(ram)?}
  else if w==0xd503201f{text="NOP".into()}
  else if w&0x7f800000==0x52800000||w&0x7f800000==0x72800000{let sh=((w>>21)&3)*16;if !sf&&sh>=32{return Err("MOV inválido".into())}let imm=((w>>5)&0xffff)as u64;let keep=w&0x7f800000==0x72800000;let v=if keep{(self.aget(rd,false)&!(0xffffu64<<sh))|(imm<<sh)}else{imm<<sh};self.aset(rd,v,false,sf);text=format!("{} x{}, #{:#x}, LSL {}",if keep{"MOVK"}else{"MOVZ"},rd,imm,sh)}
  else if w&0x3f800000==0x11000000{let sub=w&(1<<30)!=0;let imm=(((w>>10)&0xfff)as u64)<<if w&(1<<22)!=0{12}else{0};let a=self.aget(rn,true);self.aset(rd,if sub{a.wrapping_sub(imm)}else{a.wrapping_add(imm)},true,sf);text=format!("{} x{}, x{}, #{}",if sub{"SUB"}else{"ADD"},rd,rn,imm)}
@@ -28,6 +39,7 @@ impl Cpu{
  else{return Err(format!("ARM64 opcode no implementado: {:08X} @ {:X}",w,self.pc))}if next&&!self.halted{self.pc+=4}Ok(text)}
  fn x64(&mut self,b:&[u8],ram:&mut Ram)->Result<String,String>{let mut i=0;let mut rex=0u8;if b.first().map_or(false,|x|*x&0xf0==0x40){rex=b[0];i+=1}let op=*b.get(i).ok_or("Opcode incompleto")?;i+=1;let wide=rex&8!=0;let n=if wide{8}else{4};let regext=if rex&4!=0{8}else{0};let rmext=if rex&1!=0{8}else{0};let mut jump:Option<i64>=None;let text;
  if op==0xc3&&rex==0{self.halted=true;text="RET (fin)".into()}
+ else if op==0x0f&&rex==0&&take(b,&mut i,1)?[0]==0x05{text=self.console(ram)?}
  else if op==0x90&&rex==0{text="NOP".into()}
  else if (0xb8..=0xbf).contains(&op)&&!wide{let r=(op-0xb8)as usize+rmext;let v=u32::from_le_bytes(take(b,&mut i,4)?.try_into().unwrap())as u64;self.r[r]=v;text=format!("MOV r{}, #{}",r,v)}
  else if op==0x05||op==0x2d||op==0x35{let imm=u32::from_le_bytes(take(b,&mut i,4)?.try_into().unwrap());let v=if wide{imm as i32 as i64 as u64}else{imm as u64};let a=self.r[0];let z=match op{0x05=>a.wrapping_add(v),0x2d=>a.wrapping_sub(v),_=>a^v};self.r[0]=if wide{z}else{z as u32 as u64};text=format!("{} rax, #{}",if op==5{"ADD"}else if op==0x2d{"SUB"}else{"XOR"},v)}
