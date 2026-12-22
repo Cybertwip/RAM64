@@ -221,3 +221,27 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# RAM64 packages and local archives
+/RAM64.app/
+/RAM64.zip
+/RAM64-Windows-x64/
+/RAM64-Windows-x64.zip
+
+# Local desktop metadata
+.DS_Store
+._*
+Thumbs.db
+Desktop.ini
+
+# KiCad session files, automatic backups and Arduino export files
+/hardware/kicad/*.kicad_prl
+/hardware/kicad/*-backups/
+/hardware/kicad/~*.lck
+/hardware/kicad/_autosave-*
+/hardware/firmware/RAM64/*.hex
+/hardware/firmware/RAM64/*.elf
+/hardware/firmware/RAM64/*.eep
+
+# The Windows resource compiler embeds this manifest.
+!/windows/panel.manifest

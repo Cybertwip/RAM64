@@ -1,54 +1,318 @@
-mod ram;mod cpu;mod loader;
-use cpu::{Arch,Cpu,Mode};use ram::{Config,Ram};
-use std::{io::{Read,Write},net::{TcpListener,TcpStream},time::{Duration,Instant},collections::HashMap};
-const HTML:&str=include_str!("gui.html");
-const ARM_HELLO:&[u8]=include_bytes!("../programs/arm64_hola_mundo.bin");
-const X_HELLO:&[u8]=include_bytes!("../programs/x86_64_hola_mundo.bin");
-fn hello(a:Arch)->&'static [u8]{match a{Arch::Arm64=>ARM_HELLO,Arch::X64=>X_HELLO}}
-const ARM_SMALL:&[u8]=include_bytes!("../programs/arm64_return42.bin");const X_SMALL:&[u8]=include_bytes!("../programs/x86_64_return42.bin");const ARM_LONG:&[u8]=include_bytes!("../programs/arm64_arithmetic.bin");const X_LONG:&[u8]=include_bytes!("../programs/x86_64_arithmetic.bin");const ARM_DATA:&[u8]=include_bytes!("../programs/arm64_data.bin");const X_DATA:&[u8]=include_bytes!("../programs/x86_64_data.bin");
-fn host()->Arch{if cfg!(target_arch="aarch64"){Arch::Arm64}else{Arch::X64}}
-fn demo(a:Arch,kind:&str)->&'static [u8]{match(a,kind){(Arch::Arm64,"small")=>ARM_SMALL,(Arch::X64,"small")=>X_SMALL,(Arch::Arm64,"long")=>ARM_LONG,(Arch::X64,"long")=>X_LONG,(Arch::Arm64,_)=>ARM_DATA,(Arch::X64,_)=>X_DATA}}
-fn q(s:&str)->String{let mut out=String::from("\"");for c in s.chars(){match c{'"'=>out.push_str("\\\""),'\\'=>out.push_str("\\\\"),'\n'=>out.push_str("\\n"),'\r'=>out.push_str("\\r"),'\t'=>out.push_str("\\t"),c if c.is_control()=>out.push_str(&format!("\\u{:04x}",c as u32)),c=>out.push(c)}}out.push('"');out}
-fn hex(b:&[u8])->String{b.iter().map(|v|format!("{:02X}",v)).collect::<Vec<_>>().join(" ")}
-struct Lab{ram:Ram,cpu:Cpu,running:bool,clock:Instant,error:String,name:String}
-impl Lab{fn new()->Self{let a=host();let mut ram=Ram::new(Config::default());let mut cpu=Cpu::new(a,Mode::Stream,hello(a).to_vec()).unwrap();cpu.init(&mut ram).unwrap();Self{ram,cpu,running:false,clock:Instant::now(),error:String::new(),name:format!("{}_hola_mundo.o",a.name())}}
- fn time(&mut self){let now=Instant::now();let dt=now.duration_since(self.clock).as_secs_f64();self.clock=now;self.ram.idle(dt)}
- fn reset(&mut self,cfg:Config,a:Arch,m:Mode,b:Vec<u8>,name:String)->Result<(),String>{cfg.validate()?;let mut ram=Ram::new(cfg);let mut cpu=Cpu::new(a,m,b)?;cpu.init(&mut ram)?;self.ram=ram;self.cpu=cpu;self.running=false;self.error.clear();self.name=name;self.clock=Instant::now();Ok(())}
- fn step(&mut self){if self.cpu.halted{self.running=false;return}if let Err(e)=self.cpu.tick(&mut self.ram){self.running=false;self.error=e;self.cpu.halted=true}if self.cpu.halted{self.running=false}}
- fn state(&self)->String{
-  let r=&self.ram;let c=&self.cpu;
-  let cells=r.volts.iter().enumerate().map(|(i,v)|format!("{{\"v\":{:.6},\"symbol\":{},\"active\":{}}}",v,r.decode(*v),r.active.contains(&i))).collect::<Vec<_>>().join(",");
-  format!(concat!("{{\"name\":{},\"arch\":{},\"running\":{},\"halted\":{},\"error\":{},\"output\":{},\"cells\":[{}],\"bits\":{},\"bytes\":{},\"bus\":{},\"last\":{}}}"),q(&self.name),q(c.arch.name()),self.running,c.halted,q(&self.error),q(&String::from_utf8_lossy(&c.output)),cells,r.cfg.bits,q(&hex(&r.peek().to_le_bytes())),q(&r.bus),q(&c.last))
- }
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
+mod cpu;
+mod device;
+mod loader;
+mod memory;
+mod panel;
+mod programmer;
+mod ram;
+mod worker;
+mod zram;
+
+use cpu::{Arch, Cpu, Mode};
+use memory::{BankLayout, Memory};
+use ram::{Config, Ram};
+use std::{
+    env,
+    io::{Read, Write},
+};
+
+const ARM_HELLO: &[u8] = include_bytes!("../programs/arm64_hola_mundo.bin");
+const X_HELLO: &[u8] = include_bytes!("../programs/x86_64_hola_mundo.bin");
+fn hello(a: Arch) -> &'static [u8] {
+    match a {
+        Arch::Arm64 => ARM_HELLO,
+        Arch::X64 => X_HELLO,
+    }
 }
-fn query(s:&str)->HashMap<&str,&str>{s.split('&').filter_map(|p|p.split_once('=')).collect()}
-fn val<'a>(m:&HashMap<&str,&'a str>,k:&str,d:&'a str)->&'a str{m.get(k).copied().unwrap_or(d)}
-fn parse<T:std::str::FromStr>(m:&HashMap<&str,&str>,k:&str,d:T)->Result<T,String>{match m.get(k){Some(s)=>s.parse().map_err(|_|format!("Parámetro inválido: {}",k)),None=>Ok(d)}}
-fn config(m:&HashMap<&str,&str>,old:&Config)->Result<Config,String>{let c=Config{bits:parse(m,"bits",old.bits)?,adc:parse(m,"adc",old.adc)?,dac:parse(m,"dac",old.dac)?,noise_mv:parse(m,"noise",old.noise_mv)?,leak_na:parse(m,"leak",old.leak_na)?,cap_uf:parse(m,"cap",old.cap_uf)?,refresh_s:parse(m,"refresh",old.refresh_s)?,low:parse(m,"low",old.low)?,high:parse(m,"high",old.high)?};c.validate()?;Ok(c)}
-fn unescape(s:&str)->String{let b=s.as_bytes();let mut v=Vec::new();let mut i=0;while i<b.len(){if b[i]==b'%'&&i+2<b.len(){if let Ok(h)=std::str::from_utf8(&b[i+1..i+3]){if let Ok(x)=u8::from_str_radix(h,16){v.push(x);i+=3;continue}}}v.push(if b[i]==b'+'{b' '}else{b[i]});i+=1}String::from_utf8_lossy(&v).into_owned()}
-fn action(l:&mut Lab,path:&str,args:&HashMap<&str,&str>,body:&[u8])->Result<(),String>{match path{
- "/api/tick"=>{if l.running{l.step()}},"/api/step"=>{l.running=false;l.step()},"/api/run"=>{if l.cpu.halted{l.reset(l.ram.cfg.clone(),l.cpu.arch,l.cpu.mode,l.cpu.rom.clone(),l.name.clone())?;}l.running=true},"/api/pause"=>l.running=false,
- "/api/reset"=>l.reset(l.ram.cfg.clone(),l.cpu.arch,l.cpu.mode,l.cpu.rom.clone(),l.name.clone())?,
- "/api/load"=>{let a=Arch::parse(val(args,"arch",host().name()))?;let m=Mode::parse(val(args,"mode","stream"))?;let cfg=config(args,&l.ram.cfg)?;let kind=val(args,"demo","");let (arch,code,n)=if kind.is_empty(){let (arch,code)=loader::load(body,a)?;(arch,code,unescape(val(args,"name","program.bin")))}else{(a,if kind=="hello"{hello(a).to_vec()}else{demo(a,kind).to_vec()},format!("{}_{}.bin",a.name(),kind))};if code.len()>65536{return Err("Máximo 64 KiB de ROM externa".into())}l.reset(cfg,arch,m,code,n)?},
- "/api/config"=>{let c=config(args,&l.ram.cfg)?;l.reset(c,l.cpu.arch,l.cpu.mode,l.cpu.rom.clone(),l.name.clone())?},
- "/api/map"=>{if l.running{return Err("Pausa antes de cambiar el mapa".into())}l.ram.remap(parse(args,"bit",0usize)?,parse(args,"cell",0usize)?,parse(args,"slot",0usize)?)?},
- "/api/bit"=>{if l.running{return Err("Pausa antes de cambiar un bit".into())}l.ram.write(parse(args,"bit",0usize)?,1,parse(args,"value",0u64)?)?},
- "/api/refresh"=>l.ram.refresh(),_=>return Err("Ruta desconocida".into())}Ok(())}
-fn serve(mut s:TcpStream,l:&mut Lab)->Result<(),String>{s.set_read_timeout(Some(Duration::from_secs(2))).map_err(|e|e.to_string())?;s.set_write_timeout(Some(Duration::from_secs(2))).map_err(|e|e.to_string())?;let mut buf=Vec::new();let mut block=[0u8;4096];let end=loop{let n=s.read(&mut block).map_err(|e|e.to_string())?;if n==0{return Ok(())}buf.extend_from_slice(&block[..n]);if let Some(i)=buf.windows(4).position(|x|x==b"\r\n\r\n"){break i+4}if buf.len()>16384{return Err("Cabecera grande".into())}};let header=String::from_utf8_lossy(&buf[..end]).into_owned();let mut lines=header.lines();let line=lines.next().ok_or("Cabecera vacía")?;let mut p=line.split_whitespace();let method=p.next().ok_or("Método inválido")?;let url=p.next().ok_or("URL inválida")?;let mut length=0usize;let mut host_ok=false;let mut origin_ok=true;for h in lines{if let Some((k,v))=h.split_once(':'){let v=v.trim();if k.eq_ignore_ascii_case("content-length"){length=v.parse().map_err(|_|"Content-Length inválido")?}if k.eq_ignore_ascii_case("host"){host_ok=v=="127.0.0.1:8765"||v=="localhost:8765"}if k.eq_ignore_ascii_case("origin"){origin_ok=v=="http://127.0.0.1:8765"||v=="http://localhost:8765"}}}if !host_ok||!origin_ok{return response(&mut s,403,"text/plain","Forbidden".as_bytes())}if length>1024*1024{return response(&mut s,413,"text/plain",b"File > 1 MiB")};while buf.len()<end+length{let n=s.read(&mut block).map_err(|e|e.to_string())?;if n==0{return Err("Body truncado".into())}buf.extend_from_slice(&block[..n]);}let (path,qs)=url.split_once('?').unwrap_or((url,""));if method=="GET"&&path=="/"{return response(&mut s,200,"text/html; charset=utf-8",HTML.as_bytes())}if method=="GET"&&path=="/api/state"{l.time();return response(&mut s,200,"application/json",l.state().as_bytes())}if method=="POST"&&path.starts_with("/api/"){l.time();match action(l,path,&query(qs),&buf[end..end+length]){Ok(())=>response(&mut s,200,"application/json",l.state().as_bytes()),Err(e)=>response(&mut s,400,"application/json",format!("{{\"error\":{}}}",q(&e)).as_bytes())}}else{response(&mut s,404,"text/plain",b"Not found")}}
-fn response(s:&mut TcpStream,code:u16,kind:&str,b:&[u8])->Result<(),String>{write!(s,"HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\n",code,if code==200{"OK"}else{"Error"},kind,b.len()).and_then(|_|s.write_all(b)).map_err(|e|e.to_string())}
-fn hello_test()->Result<(),String>{
- for a in [Arch::Arm64,Arch::X64]{
-  let mut r=Ram::new(Config::default());let mut c=Cpu::new(a,Mode::Stream,hello(a).to_vec())?;
-  for _ in 0..100{c.tick(&mut r)?;r.idle(0.18);if c.halted{break}}
-  if !c.halted||c.output.as_slice()!=b"Hola mundo\n"{return Err(format!("{}: salida {:?}",a.name(),c.output))}
-  println!("PASS {} · {} bytes de código · {} capacitores · {:?}",a.name(),hello(a).len(),r.volts.len(),String::from_utf8_lossy(&c.output));
-  // Change a byte of the capacitors after the write, before the ADC output read.
-  let mut r=Ram::new(Config::default());let mut c=Cpu::new(a,Mode::Stream,hello(a).to_vec())?;let mut changed=false;
-  for _ in 0..100{c.tick(&mut r)?;if !changed&&c.last.contains("OUTPUT: escritura"){r.write_mem(0,1,b'X' as u64)?;changed=true;}if c.halted{break}}
-  if !changed||c.output.as_slice()!=b"Xola mundo\n"{return Err("La salida no refleja los cambios de RAM".into())}
- }
- Ok(())
+const ARM_SMALL: &[u8] = include_bytes!("../programs/arm64_return42.bin");
+const X_SMALL: &[u8] = include_bytes!("../programs/x86_64_return42.bin");
+const ARM_LONG: &[u8] = include_bytes!("../programs/arm64_arithmetic.bin");
+const X_LONG: &[u8] = include_bytes!("../programs/x86_64_arithmetic.bin");
+const ARM_DATA: &[u8] = include_bytes!("../programs/arm64_data.bin");
+const X_DATA: &[u8] = include_bytes!("../programs/x86_64_data.bin");
+fn host() -> Arch {
+    if cfg!(target_arch = "aarch64") {
+        Arch::Arm64
+    } else {
+        Arch::X64
+    }
 }
-fn selftest()->Result<(),String>{hello_test()?;for a in [Arch::Arm64,Arch::X64]{for (kind,m,want) in [("small",Mode::Resident,42),("long",Mode::Stream,12),("data",Mode::Data,12)]{let mut r=Ram::new(Config::default());let mut c=Cpu::new(a,m,demo(a,kind).to_vec())?;for _ in 0..100{c.tick(&mut r)?;if c.halted{break}}if !c.halted||c.r[0]!=want{return Err(format!("{} {}: resultado {}",a.name(),kind,c.r[0]))}if m==Mode::Data&&(r.read(0,64)?!=12||c.r[if a==Arch::Arm64{2}else{2}]!=12){return Err("RAM LOAD/STORE incorrecto".into())}println!("PASS {} {}: result={} RAM={:016X}",a.name(),m.name(),c.r[0],r.peek())}}Ok(())}
-fn main()->Result<(),Box<dyn std::error::Error>>{let args:Vec<String>=std::env::args().collect();if args.get(1).map(String::as_str)==Some("test"){selftest().map_err(std::io::Error::other)?;return Ok(())}if args.get(1).map(String::as_str)==Some("pipe"){let mut r=Ram::new(Config::default());let mut input=std::io::stdin().lock();let mut output=std::io::stdout().lock();let mut buf=[0u8;8];loop{let n=input.read(&mut buf)?;if n==0{break}r.write_mem(0,n,u64::from_le_bytes(buf)).map_err(std::io::Error::other)?;let out=r.read_mem(0,n).map_err(std::io::Error::other)?.to_le_bytes();output.write_all(&out[..n])?;}output.flush()?;return Ok(())}let listener=TcpListener::bind("127.0.0.1:8765")?;println!("RAM64 Lab — http://127.0.0.1:8765 — host {}",host().name());if args.get(1).map(String::as_str)!=Some("--no-open"){#[cfg(target_os="macos")]let _=std::process::Command::new("open").arg("http://127.0.0.1:8765").spawn();#[cfg(target_os="linux")]let _=std::process::Command::new("xdg-open").arg("http://127.0.0.1:8765").spawn();#[cfg(target_os="windows")]let _=std::process::Command::new("cmd").args(["/C","start","","http://127.0.0.1:8765"]).spawn();}let mut l=Lab::new();for s in listener.incoming(){match s{Ok(s)=>{if let Err(e)=serve(s,&mut l){eprintln!("HTTP: {}",e)}},Err(e)=>eprintln!("{}",e)}}Ok(())}
-#[cfg(test)]mod tests{use super::*;#[test]fn all_demos(){selftest().unwrap()}#[test]fn physical_limit(){let mut r=Ram::new(Config::default());assert!(r.write_mem(1,8,0).is_err());assert!(r.read_mem(8,1).is_err());assert_eq!(r.volts.len(),16)}#[test]fn remap(){let mut r=Ram::new(Config::default());r.write(0,64,0x123456789abcdef0).unwrap();r.remap(4,15,3).unwrap();assert_eq!(r.read(0,64).unwrap(),0x123456789abcdef0)}#[test]fn resident_limit(){assert!(Cpu::new(Arch::X64,Mode::Resident,vec![0;9]).is_err())}#[test]fn loader_objects(){for a in [Arch::Arm64,Arch::X64]{let b=if a==Arch::Arm64{include_bytes!("../programs/arm64_return42.o").as_slice()}else{include_bytes!("../programs/x86_64_return42.o").as_slice()};let(arch,code)=loader::load(b,host()).unwrap();assert_eq!(arch,a);assert_eq!(code,demo(a,"small"));}}}
+fn demo(a: Arch, kind: &str) -> &'static [u8] {
+    match (a, kind) {
+        (Arch::Arm64, "small") => ARM_SMALL,
+        (Arch::X64, "small") => X_SMALL,
+        (Arch::Arm64, "long") => ARM_LONG,
+        (Arch::X64, "long") => X_LONG,
+        (Arch::Arm64, _) => ARM_DATA,
+        (Arch::X64, _) => X_DATA,
+    }
+}
+fn hello_test() -> Result<(), String> {
+    for a in [Arch::Arm64, Arch::X64] {
+        let mut r = Ram::new(Config::default());
+        let mut c = Cpu::new(a, Mode::Stream, hello(a).to_vec())?;
+        for _ in 0..100 {
+            c.tick(&mut r)?;
+            r.idle(0.18);
+            if c.halted {
+                break;
+            }
+        }
+        if !c.halted || c.output.as_slice() != b"Hola mundo\n" {
+            return Err(format!("{}: salida {:?}", a.name(), c.output));
+        }
+        println!(
+            "PASS {} · {} bytes de código · {} capacitores · {:?}",
+            a.name(),
+            hello(a).len(),
+            r.volts.len(),
+            String::from_utf8_lossy(&c.output)
+        );
+        // Change a byte of the capacitors after the write, before the ADC output read.
+        let mut r = Ram::new(Config::default());
+        let mut c = Cpu::new(a, Mode::Stream, hello(a).to_vec())?;
+        let mut changed = false;
+        for _ in 0..100 {
+            c.tick(&mut r)?;
+            if !changed && c.last.contains("OUTPUT:") {
+                r.write_mem(0, 1, b'X' as u64)?;
+                changed = true;
+            }
+            if c.halted {
+                break;
+            }
+        }
+        if !changed || c.output.as_slice() != b"Xola mundo\n" {
+            return Err("La salida no refleja los cambios de RAM".into());
+        }
+    }
+    Ok(())
+}
+fn selftest() -> Result<(), String> {
+    hello_test()?;
+    for a in [Arch::Arm64, Arch::X64] {
+        for (kind, m, want) in [
+            ("small", Mode::Resident, 42),
+            ("long", Mode::Stream, 12),
+            ("data", Mode::Data, 12),
+        ] {
+            let mut r = Ram::new(Config::default());
+            let mut c = Cpu::new(a, m, demo(a, kind).to_vec())?;
+            for _ in 0..100 {
+                c.tick(&mut r)?;
+                if c.halted {
+                    break;
+                }
+            }
+            if !c.halted || c.r[0] != want {
+                return Err(format!("{} {}: resultado {}", a.name(), kind, c.r[0]));
+            }
+            if m == Mode::Data && (r.read(0, 64)? != 12 || c.r[2] != 12) {
+                return Err("RAM LOAD/STORE incorrecto".into());
+            }
+            println!(
+                "PASS {} {}: result={} RAM={:016X}",
+                a.name(),
+                m.name(),
+                c.r[0],
+                r.peek()
+            )
+        }
+    }
+    Ok(())
+}
+
+fn pipe(layout: BankLayout, mut input: impl Read, mut output: impl Write) -> std::io::Result<()> {
+    if layout.transfer_bytes() == 0 {
+        return Err(std::io::Error::other(
+            "Bank too small for one arbitrary byte",
+        ));
+    }
+    let mut ram = Ram::new(Config {
+        layout,
+        ..Config::default()
+    });
+    let mut buf = [0; zram::PAGE_SIZE];
+    loop {
+        let n = input.read(&mut buf[..layout.capacity()])?;
+        if n == 0 {
+            break;
+        }
+        let mut remaining = &buf[..n];
+        while !remaining.is_empty() {
+            let mut take = remaining.len();
+            let result = match ram.write_image(remaining) {
+                Err(e) if e == zram::FULL => {
+                    // Incompressible input still round-trips in smaller chunks.
+                    take = layout.transfer_bytes();
+                    ram.write_image(&remaining[..take])
+                }
+                result => result,
+            };
+            result.map_err(std::io::Error::other)?;
+            for start in (0..take).step_by(8) {
+                let len = (take - start).min(8);
+                let out = ram
+                    .read_mem(start as u64, len)
+                    .map_err(std::io::Error::other)?;
+                output.write_all(&out.to_le_bytes()[..len])?;
+            }
+            remaining = &remaining[take..];
+        }
+    }
+    output.flush()
+}
+
+fn layout_options(args: &[String]) -> Result<BankLayout, String> {
+    let mut cells = memory::MAX_CELLS;
+    let mut zram = false;
+    let mut options = args.iter();
+    let invalid = "Choose 4–16 capacitors with --cells N";
+    while let Some(flag) = options.next() {
+        match flag.as_str() {
+            "--cells" => cells = options.next().and_then(|n| n.parse().ok()).ok_or(invalid)?,
+            "--zram" => zram = true,
+            _ => return Err(format!("Unknown option {flag}")),
+        }
+    }
+    let mut layout = BankLayout::new(BankLayout::default().step(), cells).ok_or(invalid)?;
+    layout.zram = zram;
+    Ok(layout)
+}
+
+fn command_line(args: &[String]) -> Result<(), String> {
+    const USAGE: &str = "ram64-lab [pipe] [--cells 4..16] [--zram]\nram64-lab [test | --ports | --check | --probe PORT]";
+    match args {
+        [flag] if flag == "test" => selftest()?,
+        [flag, options @ ..] if flag == "pipe" => {
+            pipe(
+                layout_options(options)?,
+                std::io::stdin().lock(),
+                std::io::stdout().lock(),
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        [flag, ..] if flag == "--cells" || flag == "--zram" => {
+            panel::open(layout_options(args)?).map_err(|e| e.to_string())?;
+        }
+        [flag] if flag == "--ports" => {
+            for port in device::ports() {
+                println!("{port}")
+            }
+        }
+        [flag] if flag == "--check" => println!("{}", programmer::program(None)?),
+        [flag, port] if flag == "--probe" => {
+            if !device::ports().contains(port) {
+                return Err("Select a port from --ports".into());
+            }
+            let device = device::Device::connect(port)?;
+            println!("{} on {port}", device.firmware);
+        }
+        [flag] if flag == "--help" => println!("{USAGE}"),
+        _ => return Err(USAGE.into()),
+    }
+    Ok(())
+}
+
+fn main() {
+    let args: Vec<_> = env::args()
+        .skip(1)
+        .filter(|a| !a.starts_with("-psn_"))
+        .collect();
+    #[cfg(windows)]
+    if !args.is_empty() {
+        use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+        // A double-click opens only the GUI. CLI mode can reuse a parent's console.
+        unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    }
+    let result = if args.is_empty() {
+        panel::open(BankLayout::default()).map_err(|e| e.to_string())
+    } else {
+        command_line(&args)
+    };
+    if let Err(e) = result {
+        #[cfg(windows)]
+        if args.is_empty() {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+            let text: Vec<_> = format!("Could not open RAM64.\n\n{e}\0")
+                .encode_utf16()
+                .collect();
+            // SAFETY: the UTF-16 strings are terminated and valid until the dialog closes.
+            unsafe {
+                MessageBoxW(
+                    std::ptr::null_mut(),
+                    text.as_ptr(),
+                    windows_sys::w!("RAM64"),
+                    MB_OK | MB_ICONERROR,
+                );
+            }
+        }
+        eprintln!("{e}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn all_demos() {
+        selftest().unwrap()
+    }
+    #[test]
+    fn pipe_handles_small_banks_and_incompressible_data() {
+        for cells in ["3", "17", "invalid"] {
+            assert!(layout_options(&["--cells".into(), cells.into()]).is_err());
+        }
+        let mut data = vec![0x11; 32];
+        data.extend(0..=255);
+        for cells in 4..=16 {
+            let mut args = vec!["--cells".to_owned(), cells.to_string()];
+            for _ in 0..2 {
+                let layout = layout_options(&args).unwrap();
+                let mut out = Vec::new();
+                pipe(layout, data.as_slice(), &mut out).unwrap();
+                assert_eq!(out, data);
+                args.push("--zram".into());
+            }
+        }
+    }
+    #[test]
+    fn physical_limit() {
+        let mut r = Ram::new(Config::default());
+        assert!(r.write_mem(1, 8, 0).is_err());
+        assert!(r.read_mem(8, 1).is_err());
+        assert_eq!(r.volts.len(), 16)
+    }
+    #[test]
+    fn remap() {
+        let mut r = Ram::new(Config::default());
+        r.write(0, 64, 0x123456789abcdef0).unwrap();
+        r.remap(4, 15, 3).unwrap();
+        assert_eq!(r.read(0, 64).unwrap(), 0x123456789abcdef0)
+    }
+    #[test]
+    fn resident_limit() {
+        let mut cpu = Cpu::new(Arch::X64, Mode::Resident, vec![0; 9]).unwrap();
+        let mut ram = Ram::new(Config::default());
+        assert!(cpu.init(&mut ram).is_err());
+        ram.configure(memory::BankLayout::new(29, 16).unwrap())
+            .unwrap();
+        cpu.init(&mut ram).unwrap()
+    }
+    #[test]
+    fn loader_objects() {
+        for a in [Arch::Arm64, Arch::X64] {
+            let b = if a == Arch::Arm64 {
+                include_bytes!("../programs/arm64_return42.o").as_slice()
+            } else {
+                include_bytes!("../programs/x86_64_return42.o").as_slice()
+            };
+            let (arch, code) = loader::load(b, host()).unwrap();
+            assert_eq!(arch, a);
+            assert_eq!(code, demo(a, "small"));
+        }
+    }
+}
