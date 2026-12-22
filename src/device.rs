@@ -15,6 +15,52 @@ use std::time::{Duration, Instant};
 const ID: &str = "RAM64/3 MEGA2560 RC16";
 const LEGACY_ID: &str = "RAM64/2 MEGA2560 RC16";
 
+fn read_error(pin: usize, raw: u16, layout: BankLayout) -> String {
+    let value = layout.decode(raw);
+    let center = layout.target(value);
+    let reason = if value > 0 && raw.checked_mul(2) == Some(layout.target(value - 1) + center) {
+        format!(
+            "Midpoint / Punto medio · {} ↔ {center}",
+            layout.target(value - 1)
+        )
+    } else {
+        format!(
+            "Read outside margin / Lectura fuera de margen · {center} ± {}",
+            layout.margin()
+        )
+    };
+    let mut message = format!("A{pin} · C{} · ADC {raw} · {reason}", pin + 1);
+    // Suggest the widest spacing that keeps the current number of bits.
+    let widest = BankLayout::MAX_STEP / (layout.levels() - 1);
+    if layout.step() < widest && layout.margin() < 24 {
+        message.push_str(&format!(" · Try {widest} counts / Prueba {widest} cuentas"));
+    }
+    message
+}
+
+fn cell_error(detail: &str, layout: BankLayout) -> String {
+    let mut fields = detail.split_ascii_whitespace();
+    let Some(pin) = fields
+        .next()
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|&i| i < MAX_CELLS)
+    else {
+        return "Invalid RAM64 pin error".into();
+    };
+    let cell = format!("A{pin} · C{}", pin + 1);
+    match (fields.next(), fields.next(), fields.next()) {
+        (Some("WRITE"), Some(raw), Some(goal)) => {
+            format!("{cell} · Write did not settle / Escritura inestable · ADC {raw} · target / objetivo {goal}")
+        }
+        (Some("READ"), Some(raw), Some(_)) => match raw.parse() {
+            Ok(raw) => read_error(pin, raw, layout),
+            Err(_) => "Invalid RAM64 ADC reading".into(),
+        },
+        // Older sketches only returned the pin number.
+        _ => format!("{cell} · unstable cell / celda inestable"),
+    }
+}
+
 fn exchange(file: &mut File, line: &str) -> Result<String, String> {
     file.write_all(format!("{line}\n").as_bytes())
         .map_err(|e| e.to_string())?;
@@ -31,14 +77,7 @@ fn exchange(file: &mut File, line: &str) -> Result<String, String> {
                 for &byte in &buf[..n] {
                     if byte == b'\n' {
                         let line = String::from_utf8_lossy(&reply);
-                        let line = line.trim_end_matches('\r');
-                        if let Some(pin) = line.strip_prefix("ERR A") {
-                            return Err(format!("A{pin} · unstable cell / celda inestable"));
-                        }
-                        if line.starts_with("ERR") {
-                            return Err(format!("Mega · {line}"));
-                        }
-                        return Ok(line.to_owned());
+                        return Ok(line.trim_end_matches('\r').to_owned());
                     }
                     if reply.len() >= 96 {
                         return Err("Overlong serial reply".into());
@@ -57,6 +96,12 @@ fn exchange(file: &mut File, line: &str) -> Result<String, String> {
 }
 
 fn parse(line: &str, layout: BankLayout) -> Result<Sample, String> {
+    if let Some(detail) = line.strip_prefix("ERR A") {
+        return Err(cell_error(detail, layout));
+    }
+    if line.starts_with("ERR") {
+        return Err(format!("Mega · {line}"));
+    }
     let mut fields = line.split_ascii_whitespace();
     if fields.next() != Some("ADC") {
         return Err("Expected RAM64 ADC readings".into());
@@ -71,7 +116,7 @@ fn parse(line: &str, layout: BankLayout) -> Result<Sample, String> {
             .and_then(|s| s.parse().ok())
             .ok_or("Invalid ADC data")?;
         if raw.abs_diff(layout.target(layout.decode(*raw))) > layout.margin() {
-            return Err(format!("A{i} · ADC {raw} outside read margin"));
+            return Err(read_error(i, *raw, layout));
         }
     }
     if fields.next().is_some() {

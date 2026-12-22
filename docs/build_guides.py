@@ -133,11 +133,11 @@ def overview():
         line(x,363,x,419,NAVY,2)
         dot(x,419,4.2,NAVY)
     box(32,443,848,79,CLOUD,9)
-    text(49,455,tr('Each cell needs one 1 kΩ resistor (±5%) and one 1 µF film capacitor (±10%, 25 V, nonpolar).',
-                   'Por celda usa una resistencia de 1 kΩ (±5%) y un capacitor de película de 1 µF (±10%, 25 V, sin polaridad).'),
+    text(49,455,tr('Per cell use 1 kΩ or two 470 Ω resistors in series (±5%) and a 0.47 µF or 1 µF nonpolar film capacitor.',
+                   'Por celda usa 1 kΩ o dos resistencias de 470 Ω en serie (±5%) y un capacitor de película de 0,47 µF o 1 µF.'),
          14,'Bold',NAVY,limit=812)
-    para(49,480,tr('Each pin needs its own series resistor to limit charge and discharge to about 5 mA at 5 V. Only the far sides of the capacitors share GND. Keep 5V, 3V3, VIN and AREF disconnected.',
-                   'Cada pin necesita una resistencia en serie para limitar la carga y descarga a unos 5 mA con 5 V. Solo los extremos de retorno de los capacitores comparten GND. Deja 5V, 3V3, VIN y AREF sin conectar.'),
+    para(49,480,tr('Use 25 V, ±10% capacitors. Each pin needs its own series resistance for charging and discharging. Never put the pair in parallel. Only the far sides of the capacitors share GND. Leave 5V, 3V3, VIN and AREF disconnected.',
+                   'Usa capacitores de 25 V, ±10%, sin polaridad. Cada pin necesita su propia resistencia en serie para la carga y descarga. Nunca conectes el par en paralelo. Comparte solo GND. Deja 5V, 3V3, VIN y AREF sin conectar.'),
          814,12.5,16,bottom=518)
     footer()
 
@@ -170,14 +170,14 @@ def breadboard():
     text(356,254,'GND',11,'Bold',NAVY,'center')
     for j,(title_,body) in enumerate([
         ('1     A0   /   a1      ·      R1   /   e1 – f1',
-         tr('Run A0 to a1. Bridge the center gap with R1. Each group a–e or f–j in one row is connected internally.',
-            'Lleva A0 a a1. Cruza la ranura con R1. Los grupos a–e y f–j de cada fila tienen continuidad por separado.')),
+         tr('For 1 kΩ, use the drawing. For two 470 Ω resistors, move A0 to a2. Put the first resistor between e2 and a1 and the second between e1 and f1.',
+            'Para 1 kΩ sigue el dibujo. Con dos resistencias de 470 Ω, mueve A0 a a2. Coloca la primera entre e2 y a1 y la segunda entre e1 y f1.')),
         ('2     C1   /   h1 – h3      ·      j3 – GND',
          tr('Put C1 in h1 and h3. Jumper j3 to the minus rail. Connect that rail to Mega GND. Bridge any split in the rail.',
             'Inserta C1 en h1 y h3. Une j3 al riel negativo y el riel a GND de la Mega. Puentea cualquier corte del riel.')),
         (tr('3     Repeat up to the last selected pin','3     Repite hasta el último pin elegido'),
-         tr('Use row S for a, e, f and the first h. Use row G for the other h and the j jumper. Leave the + rail empty.',
-            'Usa la fila S para a, e, f y la primera h. Usa la fila G para la otra h y el puente de j. Deja el riel + vacío.'))
+         tr('Start each group at row S. The next row is S + 1 for the 470 Ω pair. Use row G for the other h and the j jumper. Leave the + rail empty.',
+            'Empieza cada grupo en la fila S. Para el par de 470 Ω usa también la fila siguiente. Usa G para la otra h y el puente de j. Deja el riel + vacío.'))
     ]):
         y=294+j*80
         text(32,y,title_,14,'Bold',TEAL,limit=389)
@@ -201,8 +201,8 @@ def commissioning():
          tr('Install Arduino IDE 2 with Arduino AVR Boards, or Arduino CLI and the arduino:avr core. Plug the Mega into USB with a data cable. Close other serial monitors.',
             'Instala Arduino IDE 2 con Arduino AVR Boards, o Arduino CLI con el paquete arduino:avr. Conecta la Mega por USB con un cable de datos. Cierra los monitores serie.')),
         (tr('Install RAM64/3','Instala RAM64/3'),
-         tr('Choose Mega 2560, Rescan and select the port. Check build compiles only. Upload replaces the sketch after confirmation. Wait for verification, then unplug USB.',
-            'Elige Mega 2560, pulsa Buscar y elige el puerto. Compilar solo verifica el código. Subir sustituye el programa al confirmar. Espera la verificación y desconecta el USB.')),
+         tr('Choose Mega 2560, Rescan and select the port. Upload replaces the sketch. For 0.47 µF, update even if the old sketch says RAM64/3. Wait for verification, then unplug USB.',
+            'Elige Mega 2560, pulsa Buscar y elige el puerto. Subir sustituye el programa. Para 0,47 µF actualiza aunque ya tengas RAM64/3. Espera la verificación y desconecta el USB.')),
         (tr('Wire with USB unplugged','Cablea sin conectar el USB'),
          tr('Follow pages 1 and 2. Check every resistor and GND continuity. Check for shorts between pins. Leave all other Mega pins free. Use only uncharged capacitors.',
             'Sigue las páginas 1 y 2. Revisa cada resistencia y la continuidad de GND. Descarta cortos entre pines. Deja libres los demás pines. Usa solo capacitores descargados.')),

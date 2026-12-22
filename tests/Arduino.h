@@ -27,15 +27,15 @@ struct Port {
 // Circuit approximation in ADC counts. The host sketch has no access to
 // code/data except serial commands, pin drive and ADC measurements.
 double level[16];
+double tauUs[16];
+unsigned pinModeUs=4;
 uint32_t now;
 int driving=-1, rail=0, stuck=-1;
 void delayMicroseconds(unsigned us) {
     now+=us;
     for(int i=0;i<16;i++) {
         if(driving==i) {
-            // Vary the RC constant and include a little pinMode overhead.
-            double tau=890.0+18*i;
-            level[i]=rail+(level[i]-rail)*std::exp(-double(us)/tau);
+            level[i]=rail+(level[i]-rail)*std::exp(-double(us)/tauUs[i]);
         } else {
             level[i]=std::max(0.0,level[i]-us*0.00006);
         }
@@ -50,7 +50,7 @@ void pinMode(int pin,int mode){
         driving=pin-A0;
     } else {
         assert(driving==-1||driving==pin-A0);
-        if (driving!=-1) delayMicroseconds(4);
+        if (driving!=-1) delayMicroseconds(pinModeUs);
         driving=-1;
     }
 }
@@ -59,8 +59,10 @@ void digitalWrite(int pin,int value){
     rail=value?1024:0;
 }
 void analogReference(int mode){assert(mode==DEFAULT);}
+int (*adcFilter)(int pin, int raw)=nullptr;
 int analogRead(int pin){
     assert(driving==-1&&pin>=A0&&pin<=A15);
     delayMicroseconds(105);
-    return pin-A0==stuck?0:std::min(1023,int(level[pin-A0]));
+    int raw=pin-A0==stuck?0:std::min(1023,int(level[pin-A0]));
+    return adcFilter?adcFilter(pin,raw):raw;
 }

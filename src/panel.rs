@@ -447,8 +447,9 @@ impl Panel {
             }
         });
         if !connected {
-            ui.colored_label(GRAY,self.tr("USB only. Connect clears the bank. Use one 1 kΩ resistor per capacitor. See Wiring guide.",
-                "Solo USB. Conectar borra la RAM. Usa una resistencia de 1 kΩ por capacitor. Consulta Cableado."));
+            ui.colored_label(GRAY, self.tr(
+                "USB only. Connect clears RAM. Use 1 kΩ or two 470 Ω resistors in series per capacitor.",
+                "Solo USB. Conectar borra la RAM. Usa 1 kΩ o dos resistencias de 470 Ω en serie por capacitor."));
         }
     }
 

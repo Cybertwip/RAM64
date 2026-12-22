@@ -295,10 +295,16 @@ pub(crate) mod tests {
 
     pub fn exercise_bank(bank: &mut dyn Memory) {
         let full = [20, 29, 30, 61, 62, 131, 132, 307, 308, 922].map(|step| (step, 16));
-        for (step, cells) in
-            full.into_iter()
-                .chain([(61, 4), (20, 5), (62, 9), (132, 4), (922, 4), (29, 15)])
-        {
+        for (step, cells) in full.into_iter().chain([
+            (61, 4),
+            (20, 4),
+            (29, 4),
+            (20, 5),
+            (62, 9),
+            (132, 4),
+            (922, 4),
+            (29, 15),
+        ]) {
             let s = BankLayout::new(step, cells).unwrap();
             let n = s.capacity();
             bank.configure(s).unwrap();
@@ -349,6 +355,17 @@ pub(crate) mod tests {
     }
 
     pub fn exercise_compression(bank: &mut dyn Memory) {
+        // Four-cell 23-count setup. The mock Mega has a 940 ohm / 0.47 uF
+        // branch on A2, which stores bits 10 through 14 of this page.
+        let mut fast = BankLayout::new(23, 4).unwrap();
+        fast.zram = true;
+        bank.configure(fast).unwrap();
+        sweep(bank, false).unwrap();
+        let pattern: zram::Page = std::array::from_fn(|i| (i % 3 + 1) as u8);
+        bank.write_image(&pattern).unwrap();
+        bank.idle(0.15);
+        assert_eq!(bank.read_page().unwrap(), pattern);
+
         let mut smallest = BankLayout::new(922, 4).unwrap();
         smallest.zram = true;
         bank.configure(smallest).unwrap();
@@ -439,5 +456,15 @@ pub(crate) mod tests {
         ram.volts
             .fill(ram.cfg.layout.target(0) as f64 * 5.0 / 1024.);
         assert_eq!(ram.read_mem(0, 1).unwrap(), 0);
+    }
+
+    #[test]
+    fn small_film_capacitors_settle_at_five_bits_per_cell() {
+        let mut ram = Ram::new(Config {
+            layout: BankLayout::new(23, 4).unwrap(),
+            cap_uf: 0.47,
+            ..Config::default()
+        });
+        sweep(&mut ram, false).unwrap();
     }
 }

@@ -1,4 +1,5 @@
-// Mega 2560 only. Each Ax -- 1 kOhm -- 1 uF film -- GND.
+// Mega 2560 only. Each Ax -- 1 kOhm (or two 470 ohm in series)
+// -- 0.47 or 1 uF nonpolar film -- GND.
 // The resistor is mandatory for BOTH charge and discharge. No external supply.
 #include <Arduino.h>
 #include <string.h>
@@ -11,9 +12,11 @@ const uint8_t pins[] = { A0, A1, A2, A3, A4, A5, A6, A7,
                          A8, A9, A10, A11, A12, A13, A14, A15 };
 const uint8_t MIN_CELLS = 4, MAX_CELLS = sizeof(pins) / sizeof(pins[0]);
 uint8_t cells = 0;
-const uint16_t GAP_MS = 20;
+const uint8_t VERIFY_RETRIES = 2;
 uint32_t lastRefresh;
 int8_t fault = -1;
+bool faultWriting;
+uint16_t faultRaw, faultGoal;
 bool active = false;
 
 // With +/-7 counts of write error, reserve two further counts before
@@ -73,45 +76,65 @@ uint8_t decode(uint16_t adc) {
 }
 
 uint16_t measure(uint8_t i) {
-  analogRead(pins[i]); // discard the first conversion after channel changes
-  return analogRead(pins[i]);
+  const uint8_t pin = pins[i];
+  analogRead(pin); // discard the first conversion after channel changes
+  // Median of three. A single spike must not decide which level to regenerate.
+  const uint16_t a = analogRead(pin);
+  const uint16_t b = analogRead(pin);
+  const uint16_t c = analogRead(pin);
+  const uint16_t lo = a < b ? a : b;
+  const uint16_t hi = a > b ? a : b;
+  return c < lo ? lo : (c > hi ? hi : c);
+}
+
+bool cellFault(uint8_t i, bool writing, uint16_t raw, uint16_t goal) {
+  fault = i;
+  faultWriting = writing;
+  faultRaw = raw;
+  faultGoal = goal;
+  active = false;
+  return false;
 }
 
 // Only one pin drives at a time. Return to high impedance before every measurement.
 // Use the observed distance to the driving rail for the next RC pulse.
-bool writeCell(uint8_t i, uint8_t value) {
+bool writeCell(uint8_t i, uint8_t value, int raw) {
   const int goal = target(value);
   uint8_t pin = pins[i];
-  for (uint8_t attempt = 0; attempt < 24; ++attempt) {
-    int raw = measure(i);
+  uint32_t scaleUs = 900;
+  int previousError = 0;
+  for (uint8_t pulses = 0; ; ++pulses) {
     int error = goal - raw;
     if (abs(error) <= tolerance) return true;
+    if (pulses == 24) return cellFault(i, true, raw, goal);
+    // A fast cell can oscillate around the target with the 1 uF timing.
+    // After crossing it, use a scale just below the nominal 442 us RC
+    // of two 470 ohm resistors in series and 0.47 uF.
+    if (pulses && (previousError > 0) != (error > 0)) scaleUs = 380;
+    previousError = error;
     int headroom = error > 0 ? 1024 - raw : raw;
-    uint16_t us = 900UL * abs(error) / headroom;
+    uint16_t us = scaleUs * abs(error) / headroom;
     digitalWrite(pin, error > 0 ? HIGH : LOW);
     pinMode(pin, OUTPUT);
     // Allow for the AVR pinMode overhead on very short pulses.
     if (us > 4) delayMicroseconds(us - 4);
     pinMode(pin, INPUT); // also clears the pull-up on Arduino AVR
+    raw = measure(i);
   }
-  fault = i;
-  active = false;
-  return false;
 }
 
 bool readCell(uint8_t i, uint16_t &raw) {
   raw = measure(i);
-  if (abs(int(raw) - int(target(decode(raw)))) <= margin) return true;
-  fault = i;
-  active = false;
-  return false;
+  uint16_t goal = target(decode(raw));
+  if (abs(int(raw) - int(goal)) <= margin) return true;
+  return cellFault(i, false, raw, goal);
 }
 
 void refresh() {
   // Regenerate only from the charge measured now. No stored copy of the word.
   for (uint8_t i = 0; i < cells; ++i) {
     uint16_t raw;
-    if (!readCell(i, raw) || !writeCell(i, decode(raw))) return;
+    if (!readCell(i, raw) || !writeCell(i, decode(raw), raw)) return;
   }
   lastRefresh = millis();
 }
@@ -120,14 +143,37 @@ void reportFault() {
   if (fault < 0) Serial.println(F("ERR INIT"));
   else {
     Serial.print(F("ERR A"));
-    Serial.println(int(fault));
+    Serial.print(int(fault));
+    Serial.print(faultWriting ? F(" WRITE ") : F(" READ "));
+    Serial.print(faultRaw);
+    Serial.print(' ');
+    Serial.println(faultGoal);
   }
 }
 
-void sample() {
+// Only the cells just written have known targets. After a correction, rescan
+// the whole bank so the response never includes pre-correction measurements.
+void sample(uint8_t first, uint8_t end, const uint8_t *written) {
   uint16_t adc[MAX_CELLS];
-  for (uint8_t i = 0; i < cells; ++i) {
-    if (!readCell(i, adc[i])) return reportFault();
+  for (uint8_t pass = 0; ; ++pass) {
+    bool corrected = false;
+    for (uint8_t i = 0; i < cells; ++i) {
+      if (i < first || i >= end) {
+        if (!readCell(i, adc[i])) return reportFault();
+        continue;
+      }
+      adc[i] = measure(i);
+      const uint16_t goal = target(written[i]);
+      // Leave at least two counts of headroom inside the read window.
+      if (abs(int(adc[i]) - int(goal)) <= margin - 2) continue;
+      if (pass == VERIFY_RETRIES) {
+        cellFault(i, true, adc[i], goal);
+        return reportFault();
+      }
+      if (!writeCell(i, written[i], adc[i])) return reportFault();
+      corrected = true;
+    }
+    if (!corrected) break;
   }
   Serial.print(F("ADC "));
   Serial.print(spacing);
@@ -158,16 +204,17 @@ void command(const char *line) {
       return;
     }
     fault = -1;
+    const uint8_t zeros[MAX_CELLS] = {};
     for (uint8_t i = 0; i < cells; ++i) {
-      if (!writeCell(i, 0)) return reportFault();
+      if (!writeCell(i, 0, measure(i))) return reportFault();
     }
     active = true;
     lastRefresh = millis();
-    sample();
+    sample(0, cells, zeros);
   } else if (!active) {
     reportFault();
   } else if (!strcmp(line, "READ")) {
-    sample();
+    sample(0, 0, nullptr);
   } else if (!strncmp(line, "TAIL ", 5) ||
              (!strncmp(line, "WRITE ", 6) && line[6] >= '0' && line[6] <= '9' && line[7] == ' ')) {
     // Validate the whole byte range before any output. A byte boundary can
@@ -189,7 +236,9 @@ void command(const char *line) {
     }
     uint8_t first = 8 * address;
     uint8_t end = tail ? total : first + n * 4;
-    for (uint8_t i = first / bits; i * bits < end; ++i) {
+    const uint8_t firstCell = first / bits, endCell = (end + bits - 1) / bits;
+    uint8_t written[MAX_CELLS];
+    for (uint8_t i = firstCell; i < endCell; ++i) {
       uint8_t value = 0;
       if (i * bits < first || (i + 1) * bits > end) {
         uint16_t raw;
@@ -203,9 +252,12 @@ void command(const char *line) {
         uint8_t digit = nibble(data[(j / 4) ^ 1]);
         value = (value & ~(1U << k)) | (((digit >> (j % 4)) & 1U) << k);
       }
-      if (!writeCell(i, value)) return reportFault();
+      written[i] = value;
     }
-    sample();
+    for (uint8_t i = firstCell; i < endCell; ++i) {
+      if (!writeCell(i, written[i], measure(i))) return reportFault();
+    }
+    sample(firstCell, endCell, written);
   } else {
     Serial.println(F("ERR COMMAND"));
   }
@@ -220,7 +272,9 @@ void setup() {
 }
 
 void loop() {
-  if (active && millis() - lastRefresh >= GAP_MS) refresh();
+  // Five-bit cells have the narrowest windows (as little as +/-9 counts).
+  const uint8_t gapMs = bits == 5 ? 5 : 20;
+  if (active && millis() - lastRefresh >= gapMs) refresh();
   static char line[32];
   static uint8_t len = 0;
   static bool invalid = false;

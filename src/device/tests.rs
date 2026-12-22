@@ -1,6 +1,46 @@
 use super::*;
 
 #[test]
+fn distinguishes_write_and_read_faults_and_accepts_older_sketches() {
+    let fault = |s| parse(s, BankLayout::default()).unwrap_err();
+    let write = fault("ERR A2 WRITE 87 51");
+    assert!(write.contains("A2 · C3") && write.contains("Write did not settle"));
+    assert!(write.contains("ADC 87") && write.ends_with("51"));
+    assert!(fault("ERR A2 READ 0 51").contains("Read outside margin"));
+    assert!(fault("ERR A2").contains("unstable cell"));
+    assert_eq!(fault("ERR STEP"), "Mega · ERR STEP");
+}
+
+#[test]
+fn midpoint_is_ambiguous_and_the_suggested_spacing_preserves_capacity() {
+    let layout = BankLayout::new(20, 4).unwrap();
+    let message = parse("ERR A1 READ 361 371", layout).unwrap_err();
+    assert!(message.contains("A1 · C2 · ADC 361"));
+    assert!(message.contains("Midpoint") && message.contains("351 ↔ 371"));
+    assert!(message.contains("Try 29 counts"));
+    assert_eq!(
+        layout.total_bits(),
+        BankLayout::new(29, 4).unwrap().total_bits()
+    );
+    assert_eq!(parse("ADC 20 51 361 51 51", layout).unwrap_err(), message);
+    for raw in [360, 362] {
+        assert!(parse(&format!("ADC 20 51 {raw} 51 51"), layout).is_ok());
+    }
+}
+
+#[test]
+fn neighboring_level_cannot_pass_write_verification() {
+    let layout = BankLayout::new(61, 4).unwrap();
+    let error = parse("ERR A2 WRITE 745 783", layout).unwrap_err();
+    assert!(error.contains("A2 · C3") && error.contains("ADC 745") && error.ends_with("783"));
+    // Older boards can send a valid ADC frame containing the wrong byte.
+    let sample = parse("ADC 61 966 417 745 417", layout).unwrap();
+    assert_eq!(sample.bytes(), [0x6f, 0x6b]);
+    let error = sample.check(0, &[0x6f, 0x6c]).unwrap_err();
+    assert!(error.contains("A2") && error.contains("6C ≠ 6B"));
+}
+
+#[test]
 fn rejects_invalid_adc_frames() {
     let valid = "ADC 61 51 112 173 234 295 356 417 478 539 600 661 722 783 844 905 966";
     assert_eq!(

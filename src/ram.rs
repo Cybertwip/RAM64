@@ -155,15 +155,21 @@ impl Ram {
     fn write_cell(&mut self, i: usize, d: u16) {
         let goal = self.cfg.layout.target(d) as f64 * 5.0 / 1024.0;
         let tolerance = self.cfg.layout.tolerance() as f64 * 5.0 / 1024.0;
+        let mut scale_s = 0.0009;
+        let mut previous_error = 0.0;
         for _ in 0..24 {
             self.elapse(0.00021);
             let error = goal - self.volts[i];
             if error.abs() <= tolerance {
                 break;
             }
+            if previous_error != 0.0 && (previous_error > 0.0) != (error > 0.0) {
+                scale_s = 0.00038;
+            }
+            previous_error = error;
             let rail = if error > 0.0 { 5.0 } else { 0.0 };
             let headroom = rail - self.volts[i];
-            let dt = 0.0009 * error / headroom;
+            let dt = scale_s * error / headroom;
             self.elapse(dt);
             self.volts[i] += headroom * -(-dt / (0.001 * self.cfg.cap_uf)).exp_m1();
         }
