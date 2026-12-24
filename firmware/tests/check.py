@@ -62,12 +62,14 @@ class Firmware(unittest.TestCase):
         from test_panel import Panel
         for name in ("ram64.img", "dram.img"):
             with self.subTest(image=name):
+                self.assertIn(b"&scale=1", (OUT / name).read_bytes(),
+                              "rebuild with Diamond's J36 row-scale panel")
                 Panel().check_c(1, "panel.c", OUT / name)
         # Its USB event-loop test uses paths relative to Diamond/RAM64.
         subprocess.run([sys.executable, "-B", "-m", "unittest",
                         "test_panel.Panel.test_protocol", "test_panel.Panel.test_wifi",
                         "test_panel.Panel.test_dns_sd", "test_usb.UsbFleet.test_idle_power",
-                        "test_usb.UsbFleet.test_j36_interface_handoff"],
+                        "test_usb.UsbFleet.test_j36_interface_handoff", "test_dhcp.Dhcp.test_ethernet"],
                        cwd=DIAMOND / "RAM64", env=dict(os.environ, PYTHONPATH="tests"), check=True)
 
     def test_client(self):

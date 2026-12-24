@@ -65,7 +65,11 @@ With the updated app and `dram.img`, Wi-Fi keeps up to 1,024 recent operands and
 
 The original Wi-Fi job limits still apply to each transmitted tile. Matrix multiplication, addition and multiplication are supported. The network cannot read USB pages or address physical RAM. Older Conquest versions continue sending inline tiles. Use USB Bridge for resident tensor operations and page transfers.
 
+For Q8 key scaling, both images advertise `scale=1`. Conquest sends one FP32 multiplier per 16 values when all 16 multipliers match exactly. A 512-value multiply takes 2,200 request bytes and 2,056 reply bytes, excluding transport headers. Older workers accept the full inline multiply. Neither format advances the compressed directory. **Last tile payload** measures request and reply bits divided by elapsed time for that exchange, including computation and network latency.
+
 ### If a J36 worker keeps reconnecting
+
+Both boot images use Diamond's J36 power loop. CPU0 keeps checking the power hold while USB clocks are gated and between received network frames. A missing charger signal gets another check after 100 ms. Radio teardown and restart wait for stable power. These changes leave charging limits and DRAM timings unchanged.
 
 Use the updated Conquest app with the existing adaptive `dram.img`. Conquest allows 280 ms for an inference job. A **late tile** means the caller can continue locally while Conquest waits up to three seconds from dispatch for the J36 reply. During this interval the board stays connected and skips new assignments. Conquest validates the late reply and synchronizes the tile cache before assigning more work. A closed connection, invalid reply or expired link timeout still ends the session. A new worker number indicates a reconnect.
 
