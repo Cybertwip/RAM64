@@ -45,6 +45,8 @@ pub struct Ram {
     pub t: f64,
     pub reads: u64,
     pub writes: u64,
+    charge_pulses: u32,
+    scan_id: u16,
     pub refreshes: u64,
     pub active: Vec<usize>,
     pub bus: String,
@@ -70,6 +72,8 @@ impl Ram {
             t: 0.0,
             reads: 0,
             writes: 0,
+            charge_pulses: 0,
+            scan_id: 0,
             refreshes: 0,
             active: vec![],
             bus: "RESET".into(),
@@ -138,7 +142,13 @@ impl Ram {
         }
     }
     fn read_cell(&mut self, i: usize) -> u16 {
-        self.elapse(0.00021);
+        self.elapse(0.000105);
+        let code = self.convert(i);
+        self.cfg.layout.decode(code)
+    }
+
+    fn convert(&mut self, i: usize) -> u16 {
+        self.elapse(0.000105);
         let ratio = 14.0 / (self.cfg.cap_uf * 1e6 + 14.0);
         let inject = (self.random() * 2.0 - 1.0) / (self.cfg.cap_uf * 1e6);
         self.volts[i] =
@@ -148,28 +158,49 @@ impl Ram {
         let analog = (self.volts[i] + noise).clamp(0.0, 5.0);
         self.reads += 1;
         self.touch(i);
-        self.cfg.layout.decode(Self::adc(analog))
+        Self::adc(analog)
+    }
+
+    // Each 4 us group enables the nominal 35 kΩ pull-up for a total of
+    // 2 us through the 1 kΩ branch. The pin floats for the other 2 us.
+    fn charge_burst(&mut self, i: usize, groups: u32) {
+        self.elapse(4e-6 * f64::from(groups));
+        let tau_us = 36_000.0 * self.cfg.cap_uf;
+        let gain = -(-2.0 * f64::from(groups) / tau_us).exp_m1();
+        self.volts[i] += (5.0 - self.volts[i]) * gain;
+        self.charge_pulses = self.charge_pulses.wrapping_add(3 * groups);
     }
 
     // Approximate the closed-loop Mega pulses with a first-order series RC.
-    fn write_cell(&mut self, i: usize, d: u16) {
-        let goal = self.cfg.layout.target(d) as f64 * 5.0 / 1024.0;
-        let tolerance = self.cfg.layout.tolerance() as f64 * 5.0 / 1024.0;
+    fn write_cell(&mut self, i: usize, d: u16, mut allow_burst: bool) {
+        let goal = i32::from(self.cfg.layout.target(d));
+        let tolerance = i32::from(self.cfg.layout.tolerance());
         let mut scale_s = 0.0009;
-        let mut previous_error = 0.0;
-        for _ in 0..24 {
+        let mut previous_error = 0;
+        for attempt in 0..24 {
             self.elapse(0.00021);
-            let error = goal - self.volts[i];
+            let raw = i32::from(Self::adc(self.volts[i]));
+            let error = goal - raw;
+            if allow_burst
+                && (1..=tolerance + 2).contains(&error)
+                && (attempt > 0 || error > tolerance)
+            {
+                let groups = (4000 * error / (1024 - raw)).min(16);
+                self.charge_burst(i, groups as u32);
+                allow_burst = false;
+                continue;
+            }
             if error.abs() <= tolerance {
                 break;
             }
-            if previous_error != 0.0 && (previous_error > 0.0) != (error > 0.0) {
+            if previous_error != 0 && (previous_error > 0) != (error > 0) {
                 scale_s = 0.00038;
             }
             previous_error = error;
-            let rail = if error > 0.0 { 5.0 } else { 0.0 };
+            let rail = if error > 0 { 5.0 } else { 0.0 };
             let headroom = rail - self.volts[i];
-            let dt = scale_s * error / headroom;
+            let rail_code = if error > 0 { 1024 } else { 0 };
+            let dt = scale_s * f64::from(error) / f64::from(rail_code - raw);
             self.elapse(dt);
             self.volts[i] += headroom * -(-dt / (0.001 * self.cfg.cap_uf)).exp_m1();
         }
@@ -186,7 +217,7 @@ impl Ram {
     pub fn refresh(&mut self) {
         for i in 0..self.volts.len() {
             let d = self.read_cell(i);
-            self.write_cell(i, d)
+            self.write_cell(i, d, false)
         }
         self.refreshes += 1;
         self.next = if self.cfg.refresh_s > 0.0 {
@@ -208,20 +239,13 @@ impl Ram {
             self.refresh()
         }
         self.active.clear();
-        let mut cached = vec![None; self.volts.len()];
+        let sample = self.sample()?;
         let mut out = 0u64;
         for j in 0..width {
             let p = self.map[start + j];
             let i = p / self.cfg.layout.bits_per_cell();
             let s = p % self.cfg.layout.bits_per_cell();
-            let d = match cached[i] {
-                Some(x) => x,
-                None => {
-                    let d = self.read_cell(i);
-                    cached[i] = Some(d);
-                    d
-                }
-            };
+            let d = sample.level(i);
             out |= (((d >> s) & 1) as u64) << j;
         }
         self.note(format!(
@@ -258,7 +282,7 @@ impl Ram {
                 } else {
                     self.read_cell(i)
                 };
-                self.write_cell(i, (old & !masks[i]) | data[i]);
+                self.write_cell(i, (old & !masks[i]) | data[i], true);
             }
         }
         self.note(format!(
@@ -306,15 +330,6 @@ impl Memory for Ram {
     fn read_raw(&mut self, start: usize, n: usize) -> Result<u64, String> {
         self.read(start * 8, n * 8)
     }
-    fn read_page(&mut self) -> Result<crate::zram::Page, String> {
-        // Use the same ADC noise, sampling time and leakage as direct CPU reads.
-        let bits = self.layout().total_bits();
-        let mut word = u128::from(self.read(0, bits.min(64))?);
-        if bits > 64 {
-            word |= u128::from(self.read(64, bits - 64)?) << 64;
-        }
-        crate::zram::decode(word, bits).map(|(page, _)| page)
-    }
     fn write_raw(&mut self, start: usize, n: usize, value: u64) -> Result<(), String> {
         let value = if n == 8 {
             value
@@ -331,12 +346,68 @@ impl Memory for Ram {
         )
     }
     fn sample(&mut self) -> Result<Sample, String> {
+        self.scan_id = self.scan_id.wrapping_add(1);
+        let layout = self.layout();
+        let mut eighths = Vec::with_capacity(layout.cells());
+        for first in (0..layout.cells()).step_by(2) {
+            let width = (layout.cells() - first).min(2);
+            let mut sums = [0u16; 2];
+            let mut centers = [0u16; 2];
+            for pass in 0..8 {
+                for j in 0..width {
+                    let i = first + j;
+                    self.convert(i); // discarded conversion
+                    for k in 0..8 {
+                        let code = self.convert(i);
+                        if pass == 0 && k == 0 {
+                            centers[j] = layout.target(layout.decode(code));
+                        }
+                        if code.abs_diff(centers[j]) > layout.margin() {
+                            return Err(format!(
+                                "A{i} · ADC {code} · {} ± {}",
+                                centers[j],
+                                layout.margin()
+                            ));
+                        }
+                        sums[j] += code;
+                    }
+                }
+            }
+            eighths.extend(sums[..width].iter().map(|s| (s + 4) / 8));
+            if self.t >= self.next {
+                self.refresh();
+            }
+        }
         Ok(Sample {
-            layout: self.layout(),
-            counts: self.volts.iter().copied().map(Self::adc).collect(),
+            layout,
+            eighths,
+            scan_id: Some(self.scan_id),
+            charge_pulses: Some(self.charge_pulses),
         })
     }
     fn idle(&mut self, seconds: f64) {
         Ram::idle(self, seconds)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn weak_charge_stays_local_and_below_one_adc_count_per_group() {
+        let mut bank = Ram::new(Config::default());
+        bank.volts.fill(2.5);
+        bank.charge_burst(15, 1);
+        let uv_per_pulse = (bank.volts[15] - bank.volts[0]) * 1e6 / 3.;
+        assert!((46.2..46.4).contains(&uv_per_pulse));
+        assert_eq!(bank.t, 4e-6);
+        assert_eq!(Ram::adc(bank.volts[15]), 512);
+        assert!(bank.volts[..15].iter().all(|v| *v <= 2.5));
+        assert_eq!(bank.charge_pulses, 3);
+        bank.configure(BankLayout::default()).unwrap();
+        assert_eq!(bank.sample().unwrap().charge_pulses, Some(0));
+        crate::memory::sweep(&mut bank, false).unwrap();
+        assert!(bank.charge_pulses > 0);
     }
 }

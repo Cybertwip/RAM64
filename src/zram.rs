@@ -49,9 +49,9 @@ pub fn encode(page: &Page, available: usize) -> Result<Encoding, usize> {
         (periodic_bits, PERIODIC),
     ];
     let (bits, format) = choices.into_iter().min().unwrap();
-    // At most 80 physical bits. This also bounds literal lengths to 9,
-    // run counts to 5 and periods to 8, all within their stored fields.
-    if bits > available.min(80) {
+    // At most 96 physical bits. The longest literal is 11 bytes and at
+    // most seven runs fit, both within the stored length fields.
+    if bits > available.min(crate::memory::MAX_BANK_BITS) {
         return Err(bits);
     }
     let mut word = format;

@@ -18,65 +18,65 @@ J1,Mega A0 - A15,16,A15,A15
 J2,Mega GND,1,GND,GND
 R1,1k,1,~,A0
 R1,1k,2,~,CELL00
-C1,1uF film 25V,1,~,CELL00
-C1,1uF film 25V,2,~,GND
+C1,1uF film 50V,1,~,CELL00
+C1,1uF film 50V,2,~,GND
 R2,1k,1,~,A1
 R2,1k,2,~,CELL01
-C2,1uF film 25V,1,~,CELL01
-C2,1uF film 25V,2,~,GND
+C2,1uF film 50V,1,~,CELL01
+C2,1uF film 50V,2,~,GND
 R3,1k,1,~,A2
 R3,1k,2,~,CELL02
-C3,1uF film 25V,1,~,CELL02
-C3,1uF film 25V,2,~,GND
+C3,1uF film 50V,1,~,CELL02
+C3,1uF film 50V,2,~,GND
 R4,1k,1,~,A3
 R4,1k,2,~,CELL03
-C4,1uF film 25V,1,~,CELL03
-C4,1uF film 25V,2,~,GND
+C4,1uF film 50V,1,~,CELL03
+C4,1uF film 50V,2,~,GND
 R5,1k,1,~,A4
 R5,1k,2,~,CELL04
-C5,1uF film 25V,1,~,CELL04
-C5,1uF film 25V,2,~,GND
+C5,1uF film 50V,1,~,CELL04
+C5,1uF film 50V,2,~,GND
 R6,1k,1,~,A5
 R6,1k,2,~,CELL05
-C6,1uF film 25V,1,~,CELL05
-C6,1uF film 25V,2,~,GND
+C6,1uF film 50V,1,~,CELL05
+C6,1uF film 50V,2,~,GND
 R7,1k,1,~,A6
 R7,1k,2,~,CELL06
-C7,1uF film 25V,1,~,CELL06
-C7,1uF film 25V,2,~,GND
+C7,1uF film 50V,1,~,CELL06
+C7,1uF film 50V,2,~,GND
 R8,1k,1,~,A7
 R8,1k,2,~,CELL07
-C8,1uF film 25V,1,~,CELL07
-C8,1uF film 25V,2,~,GND
+C8,1uF film 50V,1,~,CELL07
+C8,1uF film 50V,2,~,GND
 R9,1k,1,~,A8
 R9,1k,2,~,CELL08
-C9,1uF film 25V,1,~,CELL08
-C9,1uF film 25V,2,~,GND
+C9,1uF film 50V,1,~,CELL08
+C9,1uF film 50V,2,~,GND
 R10,1k,1,~,A9
 R10,1k,2,~,CELL09
-C10,1uF film 25V,1,~,CELL09
-C10,1uF film 25V,2,~,GND
+C10,1uF film 50V,1,~,CELL09
+C10,1uF film 50V,2,~,GND
 R11,1k,1,~,A10
 R11,1k,2,~,CELL10
-C11,1uF film 25V,1,~,CELL10
-C11,1uF film 25V,2,~,GND
+C11,1uF film 50V,1,~,CELL10
+C11,1uF film 50V,2,~,GND
 R12,1k,1,~,A11
 R12,1k,2,~,CELL11
-C12,1uF film 25V,1,~,CELL11
-C12,1uF film 25V,2,~,GND
+C12,1uF film 50V,1,~,CELL11
+C12,1uF film 50V,2,~,GND
 R13,1k,1,~,A12
 R13,1k,2,~,CELL12
-C13,1uF film 25V,1,~,CELL12
-C13,1uF film 25V,2,~,GND
+C13,1uF film 50V,1,~,CELL12
+C13,1uF film 50V,2,~,GND
 R14,1k,1,~,A13
 R14,1k,2,~,CELL13
-C14,1uF film 25V,1,~,CELL13
-C14,1uF film 25V,2,~,GND
+C14,1uF film 50V,1,~,CELL13
+C14,1uF film 50V,2,~,GND
 R15,1k,1,~,A14
 R15,1k,2,~,CELL14
-C15,1uF film 25V,1,~,CELL14
-C15,1uF film 25V,2,~,GND
+C15,1uF film 50V,1,~,CELL14
+C15,1uF film 50V,2,~,GND
 R16,1k,1,~,A15
 R16,1k,2,~,CELL15
-C16,1uF film 25V,1,~,CELL15
-C16,1uF film 25V,2,~,GND
+C16,1uF film 50V,1,~,CELL15
+C16,1uF film 50V,2,~,GND

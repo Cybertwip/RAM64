@@ -7,6 +7,7 @@ pub const MV_PER_COUNT: f32 = 5000.0 / 1024.0;
 const LOW: u16 = 51;
 const HIGH: u16 = 973;
 pub const WRITE_TOLERANCE: u16 = 7;
+pub const MAX_BANK_BITS: usize = MAX_CELLS * 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BankLayout {
@@ -26,10 +27,11 @@ impl Default for BankLayout {
 }
 
 impl BankLayout {
-    // Keep ±7 counts of settling error plus two counts of read headroom
-    // on either side of a center, strictly inside the nearest midpoint.
-    pub const MIN_STEP: u16 = 2 * (WRITE_TOLERANCE + 2 + 1);
     pub const MAX_STEP: u16 = HIGH - LOW;
+    // Widest spacing for 64 centers. At this spacing writes must settle
+    // within two counts and reads must be within six. Reject midpoints.
+    pub const MIN_STEP: u16 = Self::MAX_STEP / 63;
+    pub const LEGACY_MIN_STEP: u16 = 20;
 
     pub fn new(step: u16, cells: usize) -> Option<Self> {
         ((Self::MIN_STEP..=Self::MAX_STEP).contains(&step)
@@ -103,11 +105,15 @@ impl BankLayout {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sample {
     pub layout: BankLayout,
-    pub counts: Vec<u16>,
+    // Always in eighths of a native ADC count, even on legacy boards.
+    pub eighths: Vec<u16>,
+    pub scan_id: Option<u16>,
+    // Number of weak pull-up gates issued since INIT. Older boards omit it.
+    pub charge_pulses: Option<u32>,
 }
 
 // Pin order is the bit order, with A0 holding the least significant bits.
-// The 80-bit maximum bank fits in a u128. This value is a single observation.
+// The 96-bit maximum bank fits in a u128. This value is a single observation.
 fn pack(layout: BankLayout, values: impl Iterator<Item = u16>) -> u128 {
     let mut word = 0u128;
     for (i, value) in values.enumerate() {
@@ -117,11 +123,16 @@ fn pack(layout: BankLayout, values: impl Iterator<Item = u16>) -> u128 {
 }
 
 impl Sample {
+    pub fn adc(&self, pin: usize) -> f32 {
+        self.eighths[pin] as f32 / 8.0
+    }
+
+    pub fn level(&self, pin: usize) -> u16 {
+        self.layout.decode((self.eighths[pin] + 4) / 8)
+    }
+
     fn word(&self) -> u128 {
-        pack(
-            self.layout,
-            self.counts.iter().map(|&raw| self.layout.decode(raw)),
-        )
+        pack(self.layout, (0..self.eighths.len()).map(|i| self.level(i)))
     }
 
     pub fn packed(&self) -> Vec<u8> {
@@ -146,7 +157,7 @@ impl Sample {
                 return Err(format!(
                     "A{pin} · byte {} · {want:02X} ≠ {got:02X} (ADC {})",
                     start + offset,
-                    self.counts[pin]
+                    self.adc(pin)
                 ));
             }
         }
@@ -262,14 +273,15 @@ pub(crate) mod tests {
 
     #[test]
     fn all_steps_have_separate_read_windows_and_fit_the_adc() {
-        assert!(BankLayout::new(19, 16).is_none());
+        assert!(BankLayout::new(13, 16).is_none());
         assert!(BankLayout::new(923, 16).is_none());
         assert!(BankLayout::new(61, 3).is_none());
         assert!(BankLayout::new(61, 17).is_none());
-        for step in 20..=922 {
+        for step in 14..=922 {
             let s = BankLayout::new(step, 16).unwrap();
             let bits = match step {
-                20..=29 => 5,
+                14 => 6,
+                15..=29 => 5,
                 30..=61 => 4,
                 62..=131 => 3,
                 132..=307 => 2,
@@ -282,7 +294,7 @@ pub(crate) mod tests {
                 assert_eq!(layout.total_bits(), cells * bits);
                 assert_eq!(layout.capacity(), cells * bits / 8);
             }
-            assert!(s.tolerance() <= s.margin());
+            assert!(s.tolerance() + 2 <= s.margin());
             for v in 0..s.levels() {
                 let center = s.target(v);
                 assert!((51..=973).contains(&center));
@@ -294,9 +306,11 @@ pub(crate) mod tests {
     }
 
     pub fn exercise_bank(bank: &mut dyn Memory) {
-        let full = [20, 29, 30, 61, 62, 131, 132, 307, 308, 922].map(|step| (step, 16));
+        let full = [14, 15, 19, 20, 29, 30, 61, 62, 131, 132, 307, 308, 922].map(|step| (step, 16));
         for (step, cells) in full.into_iter().chain([
             (61, 4),
+            (14, 4),
+            (14, 15),
             (20, 4),
             (29, 4),
             (20, 5),
@@ -309,7 +323,7 @@ pub(crate) mod tests {
             let n = s.capacity();
             bank.configure(s).unwrap();
             let sample = bank.sample().unwrap();
-            assert_eq!(sample.counts.len(), cells);
+            assert_eq!(sample.eighths.len(), cells);
             assert_eq!(sample.packed(), vec![0; s.packed_len()]);
             assert!(bank.read_mem(n as u64, 1).is_err());
             assert!(bank.write_mem(n.saturating_sub(1) as u64, 2, 0).is_err());
@@ -372,11 +386,12 @@ pub(crate) mod tests {
         bank.write_image(&[1; 32]).unwrap();
         assert_eq!(bank.read_page().unwrap(), [1; 32]);
 
-        let mut largest = BankLayout::new(20, 16).unwrap();
+        let mut largest = BankLayout::new(14, 16).unwrap();
         largest.zram = true;
         bank.configure(largest).unwrap();
-        bank.write_image(b"abcdefgh\xff").unwrap();
-        assert_eq!(bank.read_mem(8, 1).unwrap(), 0xff);
+        bank.write_image(b"abcdefghij\xff").unwrap();
+        assert_eq!(bank.read_mem(10, 1).unwrap(), 0xff);
+        assert_eq!(bank.sample().unwrap().decompress().unwrap().1, 94);
 
         let layout = BankLayout {
             zram: true,

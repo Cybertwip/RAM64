@@ -25,9 +25,18 @@ for i, row in enumerate(rows):
     expected.update({("J1", str(i+1), pin), (r, "1", pin), (r, "2", node),
                      (c, "1", node), (c, "2", "GND")})
 with (SCHEMATIC / "connections.csv").open() as f:
-    assert {(p["reference"], p["pin"], p["net"]) for p in csv.DictReader(f)} == expected
+    parts = list(csv.DictReader(f))
+    assert {(p["reference"], p["pin"], p["net"]) for p in parts} == expected
+    for p in parts:
+        if p["reference"].startswith("C"):
+            assert p["value"] == "1uF film 50V"
+        if p["reference"].startswith("R"):
+            assert p["value"] == "1k"
 
 for language in ("wiring.pdf", "wiring-es.pdf"):
+    guide = subprocess.check_output(["pdftotext", "-layout", ROOT / "docs" / language, "-"], text=True)
+    for term in ("50 V", "RAM64/6", "14 ADC", "96 bits", "12 B", "2N2222", "750 kHz", "46 µV", "D54", "610 µV", "BLOCK 42 14 A0"):
+        assert term in guide, (language, term)
     table = subprocess.check_output(
         ["pdftotext", "-layout", "-f", "2", "-l", "2", ROOT / "docs" / language, "-"],
         text=True
@@ -44,7 +53,11 @@ with tempfile.TemporaryDirectory() as directory:
                     Path(directory) / "erc.txt", sheet], check=True)
     subprocess.run([CLI, "sch", "export", "netlist", "--format", "kicadxml",
                     "-o", xml, sheet], check=True)
-    nets = ET.parse(xml).find("nets")
+    design = ET.parse(xml)
+    assert {p.get("ref"): p.findtext("value") for p in design.find("components")} == {
+        p["reference"]: p["value"] for p in parts
+    }
+    nets = design.find("nets")
     actual = {(node.get("ref"), node.get("pin"), net.get("name").lstrip("/"))
               for net in nets for node in net}
     assert expected == actual, actual ^ expected

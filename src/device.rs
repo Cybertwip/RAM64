@@ -12,7 +12,10 @@ use std::io::{self, Read, Write};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const ID: &str = "RAM64/3 MEGA2560 RC16";
+const ID: &str = "RAM64/6 MEGA2560 RC16";
+const V5_ID: &str = "RAM64/5 MEGA2560 RC16";
+const V4_ID: &str = "RAM64/4 MEGA2560 RC16";
+const V3_ID: &str = "RAM64/3 MEGA2560 RC16";
 const LEGACY_ID: &str = "RAM64/2 MEGA2560 RC16";
 
 fn read_error(pin: usize, raw: u16, layout: BankLayout) -> String {
@@ -52,9 +55,13 @@ fn cell_error(detail: &str, layout: BankLayout) -> String {
         (Some("WRITE"), Some(raw), Some(goal)) => {
             format!("{cell} · Write did not settle / Escritura inestable · ADC {raw} · target / objetivo {goal}")
         }
-        (Some("READ"), Some(raw), Some(_)) => match raw.parse() {
-            Ok(raw) => read_error(pin, raw, layout),
-            Err(_) => "Invalid RAM64 ADC reading".into(),
+        (Some("READ"), Some(raw), Some(goal)) => match (raw.parse::<u16>(), goal.parse::<u16>()) {
+            (Ok(raw), Ok(goal)) if layout.target(layout.decode(raw)) != goal => format!(
+                "{cell} · Level changed / Cambio de nivel · ADC {raw} · {goal} ± {}",
+                layout.margin()
+            ),
+            (Ok(raw), _) => read_error(pin, raw, layout),
+            _ => "Invalid RAM64 ADC reading".into(),
         },
         // Older sketches only returned the pin number.
         _ => format!("{cell} · unstable cell / celda inestable"),
@@ -62,6 +69,15 @@ fn cell_error(detail: &str, layout: BankLayout) -> String {
 }
 
 fn exchange(file: &mut File, line: &str) -> Result<String, String> {
+    exchange_until(file, line, |reply| Ok(Some(reply.to_owned())))
+}
+
+// Process every line, including multiple complete blocks in one serial read.
+fn exchange_until<T>(
+    file: &mut File,
+    line: &str,
+    mut receive: impl FnMut(&str) -> Result<Option<T>, String>,
+) -> Result<T, String> {
     file.write_all(format!("{line}\n").as_bytes())
         .map_err(|e| e.to_string())?;
     let deadline = Instant::now() + Duration::from_millis(1200);
@@ -76,8 +92,13 @@ fn exchange(file: &mut File, line: &str) -> Result<String, String> {
             Ok(n) => {
                 for &byte in &buf[..n] {
                     if byte == b'\n' {
-                        let line = String::from_utf8_lossy(&reply);
-                        return Ok(line.trim_end_matches('\r').to_owned());
+                        let line =
+                            std::str::from_utf8(&reply).map_err(|_| "Invalid serial frame")?;
+                        if let Some(done) = receive(line.trim_end_matches('\r'))? {
+                            return Ok(done);
+                        }
+                        reply.clear();
+                        continue;
                     }
                     if reply.len() >= 96 {
                         return Err("Overlong serial reply".into());
@@ -95,13 +116,26 @@ fn exchange(file: &mut File, line: &str) -> Result<String, String> {
     Err("No RAM64 response / Sin respuesta a 115200 baud".into())
 }
 
-fn parse(line: &str, layout: BankLayout) -> Result<Sample, String> {
+fn check_error(line: &str, layout: BankLayout) -> Result<(), String> {
     if let Some(detail) = line.strip_prefix("ERR A") {
         return Err(cell_error(detail, layout));
     }
     if line.starts_with("ERR") {
         return Err(format!("Mega · {line}"));
     }
+    Ok(())
+}
+
+fn pulses(field: &str) -> Result<u32, String> {
+    field
+        .strip_prefix('P')
+        .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| "Invalid RAM64 pulse count".into())
+}
+
+fn parse(line: &str, layout: BankLayout) -> Result<Sample, String> {
+    check_error(line, layout)?;
     let mut fields = line.split_ascii_whitespace();
     if fields.next() != Some("ADC") {
         return Err("Expected RAM64 ADC readings".into());
@@ -119,16 +153,66 @@ fn parse(line: &str, layout: BankLayout) -> Result<Sample, String> {
             return Err(read_error(i, *raw, layout));
         }
     }
+    let charge_pulses = fields.next().map(pulses).transpose()?;
     if fields.next().is_some() {
         return Err("Extra ADC data".into());
     }
-    Ok(Sample { counts, layout })
+    Ok(Sample {
+        eighths: counts.into_iter().map(|c| c * 8).collect(),
+        scan_id: None,
+        layout,
+        charge_pulses,
+    })
+}
+
+fn scan(file: &mut File, id: u16, layout: BankLayout) -> Result<Sample, String> {
+    let mut eighths = Vec::with_capacity(layout.cells());
+    exchange_until(file, &format!("SCAN {id}"), |line| {
+        check_error(line, layout)?;
+        let first = eighths.len();
+        if first == layout.cells() {
+            let end = line
+                .strip_prefix(&format!("END {id} "))
+                .ok_or("Invalid scan end")?;
+            return Ok(Some(Sample {
+                layout,
+                eighths: std::mem::take(&mut eighths),
+                scan_id: Some(id),
+                charge_pulses: Some(pulses(end)?),
+            }));
+        }
+        let prefix = format!("BLOCK {id} {} A{first} ", layout.step());
+        let mut data = line
+            .strip_prefix(&prefix)
+            .ok_or("Unexpected scan block / Bloque de lectura inesperado")?
+            .split_ascii_whitespace();
+        for pin in first..(first + 2).min(layout.cells()) {
+            let q = data
+                .next()
+                .and_then(|f| f.parse::<u16>().ok())
+                .filter(|&v| v <= 1023 * 8)
+                .ok_or("Invalid ADC block")?;
+            let code = (q + 4) / 8;
+            if q.abs_diff(layout.target(layout.decode(code)) * 8) > layout.margin() * 8 {
+                return Err(format!(
+                    "A{pin} · ADC {} · outside margin / fuera de margen",
+                    q as f32 / 8.
+                ));
+            }
+            eighths.push(q);
+        }
+        if data.next().is_some() {
+            return Err("Extra ADC block data".into());
+        }
+        Ok(None)
+    })
 }
 
 pub struct Device {
     file: File,
     pub firmware: &'static str,
     active: bool,
+    scan_id: u16,
     layout: BankLayout,
 }
 
@@ -144,15 +228,27 @@ impl Device {
     fn identify(mut file: File) -> Result<Self, String> {
         let firmware = match exchange(&mut file, "HELLO")?.as_str() {
             ID => ID,
+            V5_ID => V5_ID,
+            V4_ID => V4_ID,
+            V3_ID => V3_ID,
             LEGACY_ID => LEGACY_ID,
-            _ => return Err("Upload RAM64/3 firmware / Sube el firmware RAM64/3".into()),
+            _ => return Err("Upload RAM64/6 firmware / Sube el firmware RAM64/6".into()),
         };
         Ok(Self {
             file,
             firmware,
             active: false,
+            scan_id: 0,
             layout: BankLayout::default(),
         })
+    }
+
+    fn request(&mut self, command: &str, layout: BankLayout) -> Result<Sample, String> {
+        let sample = parse(&exchange(&mut self.file, command)?, layout)?;
+        if sample.charge_pulses.is_some() != matches!(self.firmware, ID | V5_ID) {
+            return Err("Pulse counter mismatch / Contador de pulsos incompatible".into());
+        }
+        Ok(sample)
     }
 }
 
@@ -162,23 +258,33 @@ impl Memory for Device {
     }
 
     fn configure(&mut self, layout: BankLayout) -> Result<(), String> {
+        if matches!(self.firmware, LEGACY_ID | V3_ID) && layout.step() < BankLayout::LEGACY_MIN_STEP
+        {
+            return Err(
+                "Upload RAM64/6 for steps below 20 / Sube RAM64/6 para pasos menores de 20".into(),
+            );
+        }
         let init = if self.firmware == LEGACY_ID {
             if layout.cells() != MAX_CELLS {
-                return Err("Upload RAM64/3 for fewer than 16 cells / Sube RAM64/3 para usar menos de 16 celdas".into());
+                return Err("Upload RAM64/6 for fewer than 16 cells / Sube RAM64/6 para usar menos de 16 celdas".into());
             }
             format!("INIT {}", layout.step())
         } else {
             format!("INIT {} {}", layout.step(), layout.cells())
         };
         self.active = true;
-        let reply = exchange(&mut self.file, &init)?;
-        parse(&reply, layout)?.check(0, &vec![0; layout.packed_len()])?;
+        self.request(&init, layout)?
+            .check(0, &vec![0; layout.packed_len()])?;
         self.layout = layout;
         Ok(())
     }
 
     fn sample(&mut self) -> Result<Sample, String> {
-        parse(&exchange(&mut self.file, "READ")?, self.layout)
+        if self.firmware != ID {
+            return self.request("READ", self.layout);
+        }
+        self.scan_id = self.scan_id.wrapping_add(1);
+        scan(&mut self.file, self.scan_id, self.layout)
     }
 
     fn read_raw(&mut self, start: usize, len: usize) -> Result<u64, String> {
@@ -192,13 +298,13 @@ impl Memory for Device {
     fn write_raw(&mut self, start: usize, len: usize, value: u64) -> Result<(), String> {
         let bytes = &value.to_le_bytes()[..len];
         let hex: String = bytes.iter().map(|b| format!("{b:02X}")).collect();
-        let reply = exchange(&mut self.file, &format!("WRITE {start} {hex}"))?;
-        parse(&reply, self.layout)?.check(start, bytes)
+        self.request(&format!("WRITE {start} {hex}"), self.layout)?
+            .check(start, bytes)
     }
 
     fn write_tail(&mut self, value: u8) -> Result<(), String> {
-        let reply = exchange(&mut self.file, &format!("TAIL {value:02X}"))?;
-        parse(&reply, self.layout)?.check(self.layout.physical_bytes(), &[value])
+        self.request(&format!("TAIL {value:02X}"), self.layout)?
+            .check(self.layout.physical_bytes(), &[value])
     }
 
     fn off(&mut self) -> Result<(), String> {

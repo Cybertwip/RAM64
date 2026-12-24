@@ -14,24 +14,22 @@ pub fn plot(ui: &mut Ui, sample: Option<&Sample>, preview: BankLayout, extra: f3
             Rect::from_min_size(pos2(x - pitch / 2. + 2., y), vec2(pitch - 4., 165. + extra));
         p.rect_filled(section, 7, BACK);
         let pin = format!("A{i}");
-        let raw = sample.map(|s| s.counts[i]);
+        let raw = sample.map(|s| s.adc(i));
         let voltage = raw.map_or("–".to_string(), |v| {
-            format!("{:.2}", v as f32 * MV_PER_COUNT / 1000.)
+            format!("{:.3}", v * MV_PER_COUNT / 1000.)
         });
-        let digit = sample.map_or("–".to_string(), |s| {
-            format!("{:X}", s.layout.decode(s.counts[i]))
-        });
+        let digit = sample.map_or("–".to_string(), |s| format!("{:X}", s.level(i)));
         let bar = Rect::from_min_size(pos2(x - 9., y + 47.), vec2(18., 64. + extra));
         p.rect_filled(bar, 4, LINE);
         if let Some(raw) = raw {
             let mut fill = bar;
-            fill.set_top(bar.bottom() - bar.height() * raw as f32 / 1024.);
+            fill.set_top(bar.bottom() - bar.height() * raw / 1024.);
             p.rect_filled(fill, 3, color);
         }
         for (offset, text, size, ink) in [
             (14., format!("C{}", i + 1), 14., INK),
             (32., pin.clone(), 12., GRAY),
-            (127. + extra, voltage, 13., INK),
+            (127. + extra, voltage, 12., INK),
             (149. + extra, digit, 16., color),
         ] {
             p.text(
@@ -42,15 +40,27 @@ pub fn plot(ui: &mut Ui, sample: Option<&Sample>, preview: BankLayout, extra: f3
                 ink,
             );
         }
-        let mut tooltip = format!("{pin} · R{} · C{}", i + 1, i + 1);
+        let mut tooltip = format!("{pin} / D{} · R{} · C{}", i + 54, i + 1, i + 1);
         if let Some(s) = sample {
             let bits = s.layout.bits_per_cell();
             tooltip.push_str(&format!(
                 "\nBits {}–{}\nADC {} / 1023",
                 i * bits,
                 (i + 1) * bits - 1,
-                s.counts[i]
+                s.adc(i)
             ));
+            if let Some(id) = s.scan_id {
+                let first = 2 * (i / 2);
+                let range = if first + 1 < cells {
+                    format!("A{first}–A{}", first + 1)
+                } else {
+                    format!("A{first}")
+                };
+                tooltip.push_str(&format!(
+                    "\n#{id} · {range} · 8 × 8 ADC\n≈ {:.2} mV",
+                    s.adc(i) * MV_PER_COUNT
+                ));
+            }
         }
         ui.interact(section, ui.id().with(i), Sense::hover())
             .on_hover_text(tooltip);

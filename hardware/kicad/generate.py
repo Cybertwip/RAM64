@@ -66,16 +66,17 @@ for i in range(16):
     y=82.55+row*73.66
     note(f'Byte {i//2}  /  bits {i*4+3}..{i*4}',x-3.81,y-15.24,1.6)
     add('R',f'R{i+1}','1k',x,y,{1:f'A{i}',2:f'CELL{i:02}'})
-    add('C',f'C{i+1}','1uF film 25V',x,y+25.4,{1:f'CELL{i:02}',2:'GND'})
+    add('C',f'C{i+1}','1uF film 50V',x,y+25.4,{1:f'CELL{i:02}',2:'GND'})
 note('USB power only. Keep all 16 series resistors. No direct capacitor-to-pin wiring.',22.86,220.98,2.0)
 note('Solo USB. Conserva las 16 resistencias en serie. No conectes los capacitores directamente a los pines.',22.86,229.87,2.0)
 note('Prototype for a breadboard. Check footprints before making a PCB. / Prototipo para protoboard. Verifica las huellas antes de fabricar.',22.86,241.3)
+note('50 V is the rating of C1-C16. Never apply 50 V. / 50 V es la tensión nominal de C1-C16. Nunca apliques 50 V.',22.86,251.46)
 def library_def(name,full=True):
     ref,foot,pins,g,h,ps=definitions[name];ident='RAM64-Mega:'+name if full else name
     props=f'(property "Reference" {q(ref)} (at 0 {h+3.81} 0) {fx()}) (property "Value" {q(name)} (at 0 {h+1.27} 0) {fx()}) (property "Footprint" {q(foot)} (at 0 0 0) {fx(1.27,"(hide yes)")}) (property "Datasheet" "" (at 0 0 0) {fx(1.27,"(hide yes)")})'
     pspec=' '.join(f'(pin {k} line (at {pt(x,y)} {a}) (length {l}) (name {q(nm)} {fx(1.0)}) (number {q(n)} {fx(1.0)}))' for n,nm,k,x,y,a,l in pins)
     return f'(symbol {q(ident)} (pin_names (offset 0.762)) (exclude_from_sim no) (in_bom yes) (on_board yes) {props} (symbol {q(name+"_0_1")} {g}) (symbol {q(name+"_1_1")} {pspec}))'
-header=f'(kicad_sch (version 20231120) (generator "eeschema") (uuid {root}) (paper "A3") (title_block (title "RAM64 - Mega 2560") (rev "1.0 RC16") (company "RAM64 research") (comment 1 "16-80 bits / 16 storage capacitors / 5 V"))'
+header=f'(kicad_sch (version 20231120) (generator "eeschema") (uuid {root}) (paper "A3") (title_block (title "RAM64 - Mega 2560") (rev "1.1 RC16") (company "RAM64 research") (comment 1 "64 bits default / 96 bits experimental / 16 capacitors / 5 V USB"))'
 (P/'RAM64-Mega.kicad_sch').write_text(header+'\n(lib_symbols\n'+'\n'.join(library_def(n) for n in definitions)+')\n'+'\n'.join(draw+instances)+f'\n(sheet_instances (path "/" (page "1")))\n)\n')
 (P/'RAM64-Mega.kicad_sym').write_text('(kicad_symbol_lib (version 20231120) (generator kicad_symbol_editor)\n'+'\n'.join(library_def(n,False) for n in definitions)+'\n)\n')
 (P/'sym-lib-table').write_text('(sym_lib_table (version 7) (lib (name "RAM64") (type "KiCad") (uri "${KIPRJMOD}/RAM64.kicad_sym") (options "") (descr "Legacy UNO")) (lib (name "RAM64-Mega") (type "KiCad") (uri "${KIPRJMOD}/RAM64-Mega.kicad_sym") (options "") (descr "Mega 2560 RC16")))\n')

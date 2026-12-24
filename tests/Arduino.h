@@ -58,6 +58,24 @@ void digitalWrite(int pin,int value){
     assert(driving==-1&&pin>=A0&&pin<=A15);
     rail=value?1024:0;
 }
+// The pull-up is on for 2 us per 4 us group. Other pins stay high-Z.
+double pullupOhms=35000, seriesOhms=1000;
+unsigned gates[16];
+void chargeBurst(uint8_t pin, uint8_t groups) {
+    assert(driving==-1 && pin>=A0 && pin<=A15 && groups>=1 && groups<=16);
+    int i=pin-A0;
+    gates[i]+=3*groups;
+    delayMicroseconds(groups*4);
+    double weakTau=tauUs[i]*(1+pullupOhms/seriesOhms);
+    level[i]+=(1024-level[i])*-std::expm1(-groups*2.0/weakTau);
+}
+// Model the Mega's direct direction-register pulse without pinMode overhead.
+void shortPulse(uint8_t pin, uint16_t us) {
+    pinMode(pin, OUTPUT);
+    delayMicroseconds(us ? us : 1);
+    driving=-1;
+    digitalWrite(pin, LOW);
+}
 void analogReference(int mode){assert(mode==DEFAULT);}
 int (*adcFilter)(int pin, int raw)=nullptr;
 int analogRead(int pin){

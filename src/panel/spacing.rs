@@ -68,7 +68,14 @@ impl Panel {
                 ui.add_enabled_ui(ready, |ui| knob(ui, &mut step, self.es));
                 ui.vertical(|ui| {
                     ui.set_width(150.);
-                    label(ui, self.tr("VOLTAGE STEP", "PASO DE VOLTAJE"));
+                    if step < BankLayout::LEGACY_MIN_STEP {
+                        ui.label(RichText::new("EXPERIMENTAL").monospace().size(12.).color(PEACH))
+                            .on_hover_text(self.tr(
+                                "Requires RAM64/4 or later on the Mega. Test all cells. If unstable, try 29 or 61 ADC counts.",
+                                "Requiere RAM64/4 o posterior en la Mega. Prueba todas las celdas. Si falla, usa 29 o 61 cuentas ADC."));
+                    } else {
+                        label(ui, self.tr("VOLTAGE STEP", "PASO DE VOLTAJE"));
+                    }
                     ui.label(
                         RichText::new(format!("{:.2} mV", step as f32 * MV_PER_COUNT))
                             .color(MINT)
@@ -141,9 +148,20 @@ impl Panel {
                         .on_hover_text(self.tr("Compress 32 logical bytes into the active cells. Data must fit after compression.",
                             "Comprime 32 bytes lógicos en las celdas activas. Los datos comprimidos deben caber."));
                 });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    if ui.available_width() >= 287. {
+                        ui.separator();
+                        ui.vertical(|ui| {
+                            ui.set_width(115.);
+                            label(ui, self.tr("READ MARGIN", "MARGEN LECTURA"));
+                            ui.label(RichText::new(format!("±{} ADC", s.margin())).size(21.)
+                                .color(if s.step() < BankLayout::LEGACY_MIN_STEP { PEACH } else { INK }));
+                            label(ui, &format!("±{:.2} mV", s.margin() as f32 * MV_PER_COUNT));
+                        });
+                    }
                     if self.changed() {
                         ui.vertical(|ui| {
+                            ui.set_width(144.);
                             if ui
                                 .add_enabled(
                                     ready,
@@ -177,14 +195,28 @@ impl Panel {
                         } else {
                             self.tr("Untested", "Sin probar")
                         };
-                        ui.colored_label(
-                            if self.hardware && !self.tested {
-                                PEACH
+                        ui.vertical(|ui| {
+                            ui.set_width(144.);
+                            ui.colored_label(
+                                if self.hardware && !self.tested { PEACH } else { MINT },
+                                note,
+                            );
+                            let (name, preset, tip) = if s.step() == BankLayout::MIN_STEP {
+                                (self.tr("Use 29 ADC", "Usar 29 ADC"), BankLayout::MAX_STEP / 31, self.tr(
+                                    "Try 5 bits per capacitor with a wider read margin.",
+                                    "Prueba 5 bits por capacitor con un margen de lectura mayor."))
                             } else {
-                                MINT
-                            },
-                            note,
-                        );
+                                (self.tr("Max RAM", "RAM máxima"), BankLayout::MIN_STEP, self.tr(
+                                    "Preview 6 bits per capacitor at 14 ADC counts. Experimental. Test all levels after applying.",
+                                    "Vista previa de 6 bits por capacitor con 14 cuentas ADC. Experimental. Prueba todos los niveles al aplicar."))
+                            };
+                            if ui.add_enabled(ready, button(name, LINE, 144.))
+                                .on_hover_text(tip)
+                                .clicked() {
+                                self.layout = BankLayout::new(preset, s.cells()).unwrap();
+                                self.layout.zram = s.zram;
+                            }
+                        });
                     }
                 });
             });

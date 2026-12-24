@@ -167,23 +167,25 @@ fn pipe(layout: BankLayout, mut input: impl Read, mut output: impl Write) -> std
 
 fn layout_options(args: &[String]) -> Result<BankLayout, String> {
     let mut cells = memory::MAX_CELLS;
+    let mut step = BankLayout::default().step();
     let mut zram = false;
     let mut options = args.iter();
     let invalid = "Choose 4–16 capacitors with --cells N";
     while let Some(flag) = options.next() {
         match flag.as_str() {
             "--cells" => cells = options.next().and_then(|n| n.parse().ok()).ok_or(invalid)?,
+            "--max" => step = BankLayout::MIN_STEP,
             "--zram" => zram = true,
             _ => return Err(format!("Unknown option {flag}")),
         }
     }
-    let mut layout = BankLayout::new(BankLayout::default().step(), cells).ok_or(invalid)?;
+    let mut layout = BankLayout::new(step, cells).ok_or(invalid)?;
     layout.zram = zram;
     Ok(layout)
 }
 
 fn command_line(args: &[String]) -> Result<(), String> {
-    const USAGE: &str = "ram64-lab [pipe] [--cells 4..16] [--zram]\nram64-lab [test | --ports | --check | --probe PORT]";
+    const USAGE: &str = "ram64-lab [pipe] [--cells 4..16] [--max] [--zram]\nram64-lab [test | --ports | --check | --probe PORT]";
     match args {
         [flag] if flag == "test" => selftest()?,
         [flag, options @ ..] if flag == "pipe" => {
@@ -194,7 +196,7 @@ fn command_line(args: &[String]) -> Result<(), String> {
             )
             .map_err(|e| e.to_string())?;
         }
-        [flag, ..] if flag == "--cells" || flag == "--zram" => {
+        [flag, ..] if matches!(flag.as_str(), "--cells" | "--zram" | "--max") => {
             panel::open(layout_options(args)?).map_err(|e| e.to_string())?;
         }
         [flag] if flag == "--ports" => {
@@ -269,13 +271,17 @@ mod tests {
         let mut data = vec![0x11; 32];
         data.extend(0..=255);
         for cells in 4..=16 {
-            let mut args = vec!["--cells".to_owned(), cells.to_string()];
-            for _ in 0..2 {
+            for flags in ["", "--zram", "--max", "--max --zram"] {
+                let mut args = vec!["--cells".to_owned(), cells.to_string()];
+                args.extend(flags.split_whitespace().map(str::to_owned));
                 let layout = layout_options(&args).unwrap();
+                assert_eq!(
+                    layout.total_bits(),
+                    cells * if flags.contains("--max") { 6 } else { 4 }
+                );
                 let mut out = Vec::new();
                 pipe(layout, data.as_slice(), &mut out).unwrap();
                 assert_eq!(out, data);
-                args.push("--zram".into());
             }
         }
     }

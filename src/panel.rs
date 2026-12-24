@@ -670,8 +670,38 @@ impl Panel {
                 self.layout,
                 extra,
             );
-            label(ui,self.tr("Cell  /  Pin  /  Volts  /  Hex level     ·     Physical bytes (B) and remaining bits (b), low bits first",
-                "Celda  /  Pin  /  Voltios  /  Nivel hex     ·     Bytes físicos (B) y bits restantes (b), bits bajos primero"));
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), 15.), Layout::left_to_right(Align::Center), |ui| {
+                let legend = self.tr(
+                    "Cell / pin / V / hex   ·   Bytes (B) + spare bits (b), low bits first",
+                    "Celda / pin / V / hex   ·   Bytes (B) + bits (b), bits bajos primero");
+                if let Some((id, count)) = self.view.as_ref().and_then(|v|
+                    v.sample.scan_id.map(|id| (id, v.sample.layout.cells().div_ceil(2)))) {
+                    let scan = self.tr("Scan", "Lectura");
+                    let blocks = self.tr("blocks", "bloques");
+                    let per_pin = self.tr("samples/pin", "muestras/pin");
+                    let summary = format!("{scan} #{id}  ·  {count} {blocks}  ·  8 × 8 {per_pin}");
+                    ui.label(RichText::new(summary).monospace().color(GRAY).size(12.))
+                        .on_hover_text(format!("{legend}\n{}", self.tr(
+                            "Each block covers up to two pins. Averages are rounded to 1/8 ADC count. Extra resolution depends on signal stability and noise.",
+                            "Cada bloque abarca hasta dos pines. Las medias se redondean a 1/8 de cuenta ADC. La resolución depende de la estabilidad y el ruido.")));
+                } else {
+                    label(ui, legend);
+                }
+                if let Some(view) = &self.view {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if let Some(n) = view.sample.charge_pulses {
+                            let units = self.tr("pulses", "pulsos");
+                            ui.label(RichText::new(format!("750 kHz  ·  {n} {units}"))
+                                .color(MINT).monospace().size(12.))
+                                .on_hover_text(self.tr(
+                                    "Average within each burst. D54–D69 share A0–A15. The counter tracks pull-up pulses since initialization. Voltage readings still use the 10-bit ADC.",
+                                    "Frecuencia media de cada ráfaga. D54–D69 comparten A0–A15. El contador registra pulsos de carga desde el inicio. El ADC sigue midiendo a 10 bits."));
+                        } else {
+                            label(ui, self.tr("Upgrade to RAM64/6", "Actualiza a RAM64/6"));
+                        }
+                    });
+                }
+            });
             self.compression_panel(ui);
         });
         card(ui, |ui| {

@@ -1,4 +1,5 @@
 #include "../hardware/firmware/RAM64/RAM64.ino"
+#include <random>
 
 std::string send(const std::string &s) {
     Serial.input=s+"\n";
@@ -6,6 +7,71 @@ std::string send(const std::string &s) {
     loop();
     assert(driving==-1);
     return Serial.output.str();
+}
+
+void testChargeBursts() {
+    for (double r : {20000.,50000.}) {
+        pullupOhms=r;
+        for (double c : {0.47,1.0}) {
+            seriesOhms=c==1.0 ? 1000 : 940;
+            for (int i=0;i<16;i++) {
+                tauUs[i]=seriesOhms*c;
+                level[i]=51.5;
+                gates[i]=0;
+            }
+            assert(send("INIT 14 16").find(" P0\r\n")!=std::string::npos);
+            // A small positive correction on the last pin must not touch
+            // any other pull-up. Three counts below center, 12 groups.
+            level[15]=48.5;
+            assert(writeCell(15,0,measure(15),true));
+            assert(gates[15]==36 && chargePulses==36 && driving==-1);
+            assert(std::abs(int(measure(15))-51)<=2);
+            for(int i=0;i<15;i++) assert(!gates[i]);
+            assert(send("READ").find(" P36\r\n")!=std::string::npos);
+            // A refresh can need a positive correction after an overshoot,
+            // but must not spend time on another burst.
+            level[15]=54.5;
+            delay(25);
+            loop();
+            assert(active && chargePulses==36);
+            assert(send("OFF")=="OK\r\n");
+        }
+    }
+    pullupOhms=35000;
+    seriesOhms=1000;
+}
+
+void testScan() {
+    assert(send("INIT 14 5").find("ADC 14 ")==0);
+    for (auto bad : {"SCAN ", "SCAN -1", "SCAN 65536", "SCAN 1 2"}) {
+        assert(send(bad)=="ERR SCAN\r\n" && active);
+    }
+    // Each visit discards the first conversion and captures eight samples.
+    // Set three of those eight to the adjacent code on A0. Stop injecting
+    // after A1 so the following refresh sees the original capacitors.
+    adcFilter=[](int pin, int raw) {
+        static int n=0;
+        if(n>=144) return raw;
+        assert(pin==A0+(n/9)%2);
+        int k=n++%9;
+        if(k==0) return 900;
+        return pin==A0 && k<=3 ? 52 : 51;
+    };
+    auto response=send("SCAN 65535");
+    adcFilter=nullptr;
+    assert(response.find("BLOCK 65535 14 A0 411 408\r\n")==0);
+    assert(response.find("BLOCK 65535 14 A2 ")!=std::string::npos);
+    assert(response.find("BLOCK 65535 14 A4 ")!=std::string::npos);
+    assert(response.find("END 65535 P")!=std::string::npos);
+    // A complete step between visits cannot be hidden by averaging.
+    adcFilter=[](int pin, int raw) {
+        static int a0=0;
+        if(pin!=A0) return raw;
+        return ++a0>9 ? 65 : 51;
+    };
+    assert(send("SCAN 0")=="ERR A0 READ 65 51\r\n" && !active);
+    adcFilter=nullptr;
+    assert(send("OFF")=="OK\r\n");
 }
 
 void testFastCells() {
@@ -22,7 +88,7 @@ void testFastCells() {
             for (int to=0;to<32;to++) {
                 for (int i=0;i<4;i++) {
                     level[i]=target(from);
-                    assert(writeCell(i,to,measure(i)));
+                    assert(writeCell(i,to,measure(i),true));
                 }
                 delay(25);
                 loop();
@@ -32,6 +98,65 @@ void testFastCells() {
         }
         assert(send("OFF")=="OK\r\n");
     }
+    pinModeUs=4;
+}
+
+void testSixBits() {
+    // Worst-case component spread for 940 ohm / 0.47 uF and 1k / 1 uF.
+    for(int i=0;i<4;i++) tauUs[i]=(i < 2 ? 940.0*0.47 : 1000.0)
+        * (i % 2 ? 1.05*1.10 : 0.95*0.90);
+    assert(send("INIT 14 4").find("ADC 14 ")==0 && active);
+    assert(bits==6 && tolerance==2 && margin==6 && target(63)==933);
+    for (int from=0;from<64;from++) {
+        for (int to=0;to<64;to++) {
+            for (int i=0;i<4;i++) {
+                level[i]=target(from);
+                assert(writeCell(i,to,measure(i),true));
+            }
+            delay(5);
+            loop();
+            assert(active);
+            for (int i=0;i<4;i++) assert(decode(measure(i))==to);
+        }
+    }
+    level[0]=58.5;
+    assert(send("READ")=="ERR A0 READ 58 65\r\n" && !active);
+    assert(send("OFF")=="OK\r\n");
+    assert(send("INIT 14 16").find("ADC 14 ")==0);
+    assert(send("WRITE 10 ABCD").find("ADC 14 ")==0);
+    assert(send("WRITE 11 FF").find("ADC 14 ")==0);
+    assert(decode(measure(15))==63);
+    for(auto bad:{"WRITE 12 00","WRITE 11 0000","WRITE 0A FF","WRITE 001 FF",
+                  "WRITE 1","WRITE 11","WRITE 100 FF","WRITE  00","WRITE "}) {
+        assert(send(bad)=="ERR WRITE\r\n" && decode(measure(15))==63);
+    }
+    assert(send("OFF")=="OK\r\n");
+}
+
+// Exercise long transfers and partially overwritten cells. A short pulse on
+// a fast branch and drift during a slow rescan used to fail this sequence.
+void testDenseWrites(double tau, unsigned overhead) {
+    for (double &t : tauUs) t=tau;
+    pinModeUs=overhead;
+    std::mt19937 rng(777);
+    uint8_t expected[12]={};
+    assert(send("INIT 14 16").find("ADC 14 ")==0);
+    for (int n=0;n<750;n++) {
+        for (int i=0;i<3;i++) { delay(5); loop(); }
+        int count=rng()%8+1, start=rng()%(13-count);
+        std::string cmd="WRITE "+std::to_string(start)+" ";
+        for (int j=start;j<start+count;j++) {
+            uint8_t value=expected[j]=rng()&255;
+            cmd+="0123456789ABCDEF"[value>>4];
+            cmd+="0123456789ABCDEF"[value&15];
+        }
+        assert(send(cmd).find("ADC 14 ")==0);
+        for (int b=0;b<96;b++) {
+            int cell=decode(int(level[b/6]));
+            assert(((cell>>(b%6))&1)==((expected[b/8]>>(b%8))&1));
+        }
+    }
+    assert(send("OFF")=="OK\r\n");
     pinModeUs=4;
 }
 
@@ -119,7 +244,7 @@ int main() {
     for(int i=0;i<16;i++) assert(pins[i]==A0+i);
     assert(send("READ")=="ERR INIT\r\n");
     assert(send("INIT 61").find("ADC ")==0);
-    for(auto bad:{"INIT 0","INIT 19","INIT 923","INIT -20","INIT 21 3","INIT 61x",
+    for(auto bad:{"INIT 0","INIT 13","INIT 923","INIT -20","INIT 21 3","INIT 61x",
                   "INIT 20 17","INIT 61 -1","INIT 61 4x","INIT 61 ","INIT 61 4 4","INIT 61 256"}) {
         assert(send(bad)=="ERR STEP\r\n" && spacing==61 && cells==16 && active);
     }
@@ -156,6 +281,12 @@ int main() {
     }
     assert(send("OFF")=="OK\r\n" && level[4]>700);
     stuck=-1;
+    testChargeBursts();
+    testScan();
+    testDenseWrites(940*0.47*0.95*0.90,5);
+    testDenseWrites(1000*1.05*1.10,4);
+    for(int i=0;i<16;i++) tauUs[i]=890.0+18*i;
+    testSixBits();
     testFastCells();
     testWriteVerification();
     testReadMidpoint();

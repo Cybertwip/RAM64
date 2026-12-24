@@ -1,15 +1,21 @@
 use super::*;
 
-const PAGES: [[&[u8]; 3]; 2] = [
+const PAGES: [[&[u8]; 6]; 2] = [
     [
         include_bytes!("../../docs/wiring-1.png"),
         include_bytes!("../../docs/wiring-2.png"),
         include_bytes!("../../docs/wiring-3.png"),
+        include_bytes!("../../docs/wiring-4.png"),
+        include_bytes!("../../docs/wiring-5.png"),
+        include_bytes!("../../docs/wiring-6.png"),
     ],
     [
         include_bytes!("../../docs/wiring-es-1.png"),
         include_bytes!("../../docs/wiring-es-2.png"),
         include_bytes!("../../docs/wiring-es-3.png"),
+        include_bytes!("../../docs/wiring-es-4.png"),
+        include_bytes!("../../docs/wiring-es-5.png"),
+        include_bytes!("../../docs/wiring-es-6.png"),
     ],
 ];
 
@@ -24,10 +30,15 @@ pub struct Guide {
 impl Guide {
     pub fn draw(&mut self, ui: &mut Ui, es: bool) {
         ui.horizontal(|ui| {
+            ui.spacing_mut().button_padding.x = 7.;
+            ui.spacing_mut().item_spacing.x = 5.;
             for (i, (en, spanish)) in [
                 ("1   Wiring", "1   Cableado"),
                 ("2   Pins & rows", "2   Pines y filas"),
                 ("3   First run", "3   Primera prueba"),
+                ("4   Capacity", "4   Capacidad"),
+                ("5   Pulses", "5   Pulsos"),
+                ("6   Scan", "6   Lectura"),
             ]
             .iter()
             .enumerate()
@@ -60,7 +71,7 @@ impl Guide {
                 ui.toggle_value(&mut self.zoom, "150%");
             });
         });
-        let id = self.page + 3 * es as usize;
+        let id = self.page + PAGES[0].len() * es as usize;
         if self.image.as_ref().map(|v| v.0) != Some(id) {
             let data =
                 eframe::icon_data::from_png_bytes(PAGES[es as usize][self.page]).expect("guide");

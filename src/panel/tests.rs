@@ -89,6 +89,9 @@ fn panel_executes_and_keeps_offline_banks_separate() {
     assert!(panel.es && panel.guide.open);
     click(&ctx, &mut panel, "2   Pines y filas");
     click(&ctx, &mut panel, "3   Primera prueba");
+    click(&ctx, &mut panel, "4   Capacidad");
+    click(&ctx, &mut panel, "5   Pulsos");
+    click(&ctx, &mut panel, "6   Lectura");
     click(&ctx, &mut panel, "Volver al panel");
     click(&ctx, &mut panel, "Simulador");
     assert!(!panel.hardware);
@@ -126,7 +129,7 @@ fn knob_previews_capacity_before_applying_and_clearing() {
             modifiers: Modifiers::NONE,
         }],
     );
-    let end = pos + vec2(0., 86.);
+    let end = pos + vec2(0., 105.);
     frame(&ctx, &mut panel, vec![Event::PointerMoved(end)]);
     let output = frame(
         &ctx,
@@ -138,20 +141,50 @@ fn knob_previews_capacity_before_applying_and_clearing() {
             modifiers: Modifiers::NONE,
         }],
     );
-    assert_eq!(panel.layout.step(), 20);
+    assert_eq!(panel.layout.step(), 14);
     assert!(output
         .shapes
         .iter()
-        .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text()=="10 B  ·  80 bits")));
+        .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text()=="12 B  ·  96 bits")));
     assert_eq!(panel.view.as_ref().unwrap().sample, before);
     click(&ctx, &mut panel, "Apply & clear");
     let current = panel.view.as_ref().unwrap();
-    assert_eq!(current.sample.bytes(), [0; 10]);
+    assert_eq!(current.sample.bytes(), [0; 12]);
     assert!(!panel.changed());
     assert!(current.last.is_empty());
     click(&ctx, &mut panel, "Test cells");
     click(&ctx, &mut panel, "Test cells");
-    assert!(panel.message.contains("32"));
+    assert!(panel.message.contains("64 levels"));
+    let pulses = panel.view.as_ref().unwrap().sample.charge_pulses.unwrap();
+    assert!(pulses > 0);
+    let output = frame(&ctx, &mut panel, vec![]);
+    let counter = format!("750 kHz  ·  {pulses} pulses");
+    assert!(output
+        .shapes
+        .iter()
+        .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == counter)));
+}
+
+#[test]
+fn maximum_preserves_wired_count_and_compression_until_confirmed() {
+    let ctx = Context::default();
+    let mut layout = BankLayout::new(61, 4).unwrap();
+    layout.zram = true;
+    let mut panel = Panel::new(&ctx, layout);
+    click(&ctx, &mut panel, "Max RAM");
+    assert_eq!(panel.layout.total_bits(), 24);
+    assert!(panel.layout.zram);
+    assert_eq!(panel.view.as_ref().unwrap().sample.layout, layout);
+    click(&ctx, &mut panel, "Cancel");
+    assert_eq!(panel.layout, layout);
+    click(&ctx, &mut panel, "ES");
+    click(&ctx, &mut panel, "RAM máxima");
+    click(&ctx, &mut panel, "Aplicar y borrar");
+    let active = panel.view.as_ref().unwrap().sample.layout;
+    assert_eq!((active.cells(), active.step(), active.zram), (4, 14, true));
+    click(&ctx, &mut panel, "Usar 29 ADC");
+    assert_eq!((panel.layout.step(), panel.layout.total_bits()), (29, 20));
+    assert_eq!(panel.view.as_ref().unwrap().sample.layout, active);
 }
 
 #[test]
@@ -172,7 +205,7 @@ fn capacitor_count_previews_cancels_and_applies() {
     click(&ctx, &mut panel, "4    A0–A3");
     click(&ctx, &mut panel, "Apply & clear");
     let view = panel.view.as_ref().unwrap();
-    assert_eq!(view.sample.counts.len(), 4);
+    assert_eq!(view.sample.eighths.len(), 4);
     assert_eq!(view.sample.bytes(), [0; 2]);
     assert!(view.last.is_empty());
     let out = frame(&ctx, &mut panel, vec![]);
