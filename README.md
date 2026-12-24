@@ -1,14 +1,21 @@
-# RAM64 · Mega 2560
+# RAM64 · Arduino Mega 2560
 
-Build a capacitor memory bank with the [Mega 2560 sketch](hardware/firmware/RAM64/RAM64.ino), or try the same wiring in the desktop simulator.
+This repository contains the [Mega 2560 sketch](hardware/firmware/RAM64/RAM64.ino), schematics, pin assignments, illustrated wiring guides and hardware checks for the capacitor bank. See the [firmware notes](hardware/firmware/README.md) for the serial protocol.
 
-Arma un banco de memoria con capacitores y el [programa para Mega 2560](hardware/firmware/RAM64/RAM64.ino), o prueba el mismo circuito en el simulador de escritorio.
-
-Open **RAM64.app** on macOS or extract **RAM64-Windows-x64.zip** and open **RAM64.exe** on Windows. Select **Simulator → Run** for `Hola mundo`. The native Rust panel works offline. It starts in the simulator and never opens a serial port automatically.
-
-Abre **RAM64.app** en macOS o extrae **RAM64-Windows-x64.zip** y abre **RAM64.exe** en Windows. Elige **ES → Simulador → Ejecutar** para ver `Hola mundo`. Puedes consultar **Cableado** y guardar la guía en PDF sin conexión a internet.
+Este repositorio contiene el [programa de la Mega 2560](hardware/firmware/RAM64/RAM64.ino), los esquemas, la asignación de pines, las guías ilustradas y las pruebas del banco de capacitores. Consulta el [protocolo serie](hardware/firmware/README.md).
 
 [English wiring guide](docs/wiring.pdf) · [Guía de cableado en español](docs/wiring-es.pdf) · [Pin map / Pines](hardware/kicad/pinout.csv) · [KiCad Mega 2560](hardware/kicad/RAM64-Mega.kicad_sch)
+
+## Desktop panel / Panel de escritorio
+
+The simulator and serial panel now live in `~/Projects/Diamond/RAM64/mega`. Build them from the Diamond checkout. See `RAM64/HANDOVER.md` there for all software targets.
+
+El simulador y el panel serie se encuentran en `~/Projects/Diamond/RAM64/mega`. Compílalos desde Diamond. En macOS abre `build/package/ram64/mega/RAM64.app`. Para trabajar sin la placa elige **ES → Simulador → Ejecutar**.
+
+```sh
+cd ~/Projects/Diamond
+make mega
+```
 
 ## Choose 4–16 capacitors
 
@@ -20,13 +27,9 @@ Select **Capacitors** in the simulator or Mega 2560 panel. The default is 16. Us
 
 ## zRAM compressed memory
 
-Enable **zRAM → Apply & clear**, then open **Edit data… → Example → Write & verify**. At the default settings, four groups of eight repeated bytes occupy 57 of 64 physical bits. With four capacitors at the same voltage step, the example repeats `01 02 03` across 32 bytes using 15 of 16 bits. The editor accepts up to 32 hexadecimal byte pairs and fills omitted bytes with zeros. Writing replaces the page and stops the program. Starting a program reinitializes memory.
+The Diamond panel can encode a 32-byte logical page into the available capacitor bits. The capacity of the bank depends on the voltage step and the wired cell count. The encoded data and its header must fit in those bits.
 
-RAM64 implements a single **32-byte logical page** in the desktop controller. The same code works with the simulator and Mega. The controller reads the capacitors for each logical access. On writes it chooses the shortest of a literal prefix, packed small or sparse values, equal-byte runs and repeating patterns. The format and length fields occupy physical bits too. A zero bank decodes to an empty page. The host keeps no backing copy of the page. The physical meters show the encoded data and the zRAM rows show the decoded bytes.
-
-**Capacity depends on the data.** Addresses 0–31 are available, but arbitrary 32-byte contents will not fit. The editor previews the required bits. If compression would exceed the bank, the previous contents stay intact. Streaming programs reserve six bits for a literal header and need at least 14 physical bits. **Test cells** still checks all physical levels and leaves zRAM empty.
-
-**Memoria comprimida.** Activa **zRAM → Aplicar y borrar** y prueba **Editar datos… → Ejemplo → Escribir y verificar**. La página lógica tiene 32 bytes. El panel comprime los datos y guarda también el formato en los capacitores. La capacidad depende del contenido. Si los datos comprimidos no caben, se conserva la página anterior. Cada escritura manual reemplaza la página y detiene el programa. Al iniciar un programa se reinicia la memoria.
+El panel de Diamond puede comprimir una página lógica de 32 bytes. La capacidad física depende del paso de voltaje y de la cantidad de celdas conectadas. Tanto los datos comprimidos como su cabecera deben caber en el banco.
 
 ## Voltage step and total RAM
 
@@ -102,38 +105,21 @@ For example, wire **A2 → 470 Ω → 470 Ω → C3 → GND**. On the illustrate
 3. Conecta el USB, elige la cantidad de **Capacitores** y pulsa **Conectar** para poner la RAM a cero. **Probar celdas** sobrescribe la RAM y comprueba todos los niveles de cada pin activo. Si falla, desconecta el USB y revisa el pin indicado con la [guía de prueba](docs/wiring-es-3.png).
 4. Elige **Hola mundo → Ejecutar**. Mueve el cursor sobre cada medidor para ver el ADC, los componentes y los bits. **Pausa** detiene la CPU y mantiene el refresco. Pulsa **Desconectar** y espera antes de retirar el USB.
 
-## How programs use the bank
-
-The host interprets a small ARM64 or x86-64 instruction set. The Mega runs the RAM controller. Bits are packed consecutively from A0 to the last selected pin, least significant first. A cell can straddle two bytes. The display shows each decoded byte in address order. ADC-derived volts assume a 5 V reference. Measurements are sequential.
-
-| Program | Operation |
-| --- | --- |
-| Hola mundo | Stages instruction windows in RAM and reads them back to execute. The virtual console also writes and rereads the output. Short banks split transfers into smaller pieces. |
-| Return 42 | Keeps the entire program in RAM and returns 42. Requires 6 bytes on x86-64 or 8 bytes on ARM64. |
-| 5 + 7 | Streams instructions through RAM and returns 12. |
-| Load / Store | Fetches code from host ROM and stores the 64-bit value 12. Requires 8 bytes in direct mode or 14 physical bits with zRAM. |
-
-The register file, ROM and output log stay on the desktop. **Open** loads a standalone little-endian ELF64 or Mach-O relocatable object without code relocations, or a raw binary, in streaming mode. File input is limited to 1 MiB and code to 64 KiB. Raw file names beginning with `arm64` or `x86_64` select the architecture, otherwise the host architecture is used. Choose **Run** after opening. **Step** advances one event, such as staging or reading an instruction. The binary runs only in the interpreter.
-
-The virtual console uses W0/EAX and W2/EDX for the low and high halves, W1/ECX for a length of 1–8 bytes, and `svc #0x64` or `syscall` as a virtual trap. `ret` halts. See [programs](programs) and run `sh programs/build_examples.sh` to regenerate the example objects with Clang.
-
 **Prototype limits.** The simulator models RC pulses, input sampling, leakage, noise and refresh. Physical results depend on leakage, capacitor tolerance, wiring and supply noise. A full-level drift can decode as another valid value. A passing test covers only the measured interval. This design still needs a bench test. The [Mega schematic](hardware/kicad/RAM64-Mega.kicad_sch) replaces the earlier UNO design for this app. The historical `RAM64.kicad_sch` is incompatible.
 
-## Build and verification
+## Hardware verification / Verificación del hardware
 
-```sh
-cargo run --release --locked
-cargo run --release --locked -- --cells 4 --zram
-cargo test --release --locked
-cargo clippy --release --locked --all-targets -- -D warnings
-cargo run --release --locked -- test
-cargo run --release --locked -- --check
-```
+Run these checks from `~/Projects/RAM64`. These commands do not upload to the board. Ejecuta las pruebas desde `~/Projects/RAM64`. Ninguna escribe en la placa.
 
-On Unix, tests compile the sketch with a host C++ compiler and connect it to the Rust serial code over a local socket. The mocked pins model component spread and leakage. No tests upload to hardware. The independent Python scripts in `validation/` retain the original reference model for binary regression tests.
-
-- On macOS, `./package-macos.sh` makes an ad hoc signed app for the build machine. `./package-windows.sh` needs the `x86_64-pc-windows-gnu` Rust target, MinGW-w64, zip and unzip. It creates an unsigned Windows x64 ZIP.
-- The app embeds the [sketch](hardware/firmware/RAM64/RAM64.ino) and both guides. Set `ARDUINO_CLI` to the CLI executable for a custom install. See [firmware notes](hardware/firmware/README.md) for the protocol. The CLI switches `--ports`, `--probe PORT` and `--check` list ports, identify firmware and compile separately. `pipe` round-trips stdin through the simulator. Both the panel and `pipe` accept `--cells N`, `--max` (14 ADC counts) and `--zram`. For example, `ram64-lab pipe --cells 4 --zram` splits incompressible input into smaller transfers.
-- Run `python3 hardware/kicad/generate.py` to rebuild the Mega schematic and CSV files. Run `python3 docs/build_guides.py` with ReportLab and Poppler's `pdftoppm` to regenerate the PDFs and the embedded diagrams. Rebuild the panel after changes.
+- Run `python3 hardware/kicad/generate.py` to rebuild the Mega schematic and CSV files. Run `python3 docs/build_guides.py` with ReportLab and Poppler's `pdftoppm` to regenerate the PDFs and the embedded diagrams. Refresh the embedded files in Diamond after changes.
 - Run `python3 validation/check_wiring.py` with KiCad CLI and Poppler to compare the actual schematic netlist, exported connections, firmware pins and both illustrated pin tables.
 - Run `python3 validation/check_burst.py path/to/RAM64.ino.elf --objdump path/to/avr-objdump` to verify the burst timing in the compiled Mega sketch.
+
+To refresh the panel after changing the sketch or guides, run the following from Diamond. Para actualizar el panel después de cambiar el programa o las guías, ejecuta estos comandos en Diamond.
+
+```sh
+cd ~/Projects/Diamond
+python3 RAM64/mega/sync_hardware.py ~/Projects/RAM64
+make test-mega
+make mega
+```
