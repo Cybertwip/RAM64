@@ -49,7 +49,9 @@ The commands use Diamond's bundled MVII programmer. They verify the image after 
 
 ## Prefer Wi-Fi in Conquest
 
-Flashing replaces the boot image's saved settings. After flashing, enable **Start LAN** in Conquest on a trusted network. Open **Wi-Fi** on the J36, join that network and wait for **Conquest online**. Joining saves the network and selects **Wi-Fi**. Keep the cable connected for power if needed.
+Flashing replaces the boot image's saved settings. After flashing, enable **Start LAN** in Conquest on a trusted network. Open **Wi-Fi** on the J36, join that network and wait for **Conquest online**. New profiles use **Auto** so the board can work over a trusted USB data connection while Wi-Fi recovers. Choose **Interface → Wi-Fi** for wireless-only jobs. Previously saved wireless-only selections stay in effect.
+
+Both images use the panel and USB driver from the adjacent Diamond checkout. Rescan waits for stable input and a settled USB data link before it tears down the old association and starts a passive scan. A saved network retries after 3 seconds, then 10 seconds, then every 30 seconds. **Scan unavailable** indicates a scan error. **Connection failed** indicates a join failure. **DHCP retry** indicates the board is waiting for an address. If the board restarts, see the [reconnection checks](#if-a-j36-worker-keeps-reconnecting) below.
 
 | J36 interface | Job routing |
 | --- | --- |

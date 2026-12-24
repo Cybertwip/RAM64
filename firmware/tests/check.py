@@ -66,6 +66,7 @@ class Firmware(unittest.TestCase):
         # Its USB event-loop test uses paths relative to Diamond/RAM64.
         subprocess.run([sys.executable, "-B", "-m", "unittest",
                         "test_panel.Panel.test_protocol", "test_panel.Panel.test_wifi",
+                        "test_panel.Panel.test_dns_sd", "test_usb.UsbFleet.test_idle_power",
                         "test_usb.UsbFleet.test_j36_interface_handoff"],
                        cwd=DIAMOND / "RAM64", env=dict(os.environ, PYTHONPATH="tests"), check=True)
 
