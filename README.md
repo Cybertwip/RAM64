@@ -1,6 +1,8 @@
 # RAM64 · Mega 2560
 
-For the J36 Ultra, see [bare-metal RAM64 and Hyper Memory firmware](firmware/README.md) for the two boot images, Diamond flash commands and live memory statistics.
+Build a capacitor memory bank with the [Mega 2560 sketch](hardware/firmware/RAM64/RAM64.ino), or try the same wiring in the desktop simulator.
+
+Arma un banco de memoria con capacitores y el [programa para Mega 2560](hardware/firmware/RAM64/RAM64.ino), o prueba el mismo circuito en el simulador de escritorio.
 
 Open **RAM64.app** on macOS or extract **RAM64-Windows-x64.zip** and open **RAM64.exe** on Windows. Select **Simulator → Run** for `Hola mundo`. The native Rust panel works offline. It starts in the simulator and never opens a serial port automatically.
 
