@@ -49,15 +49,17 @@ The commands use Diamond's bundled MVII programmer. They verify the image after 
 
 ## Prefer Wi-Fi in Conquest
 
-Flashing replaces the boot image's saved settings. After flashing, enable **Start LAN** in Conquest on a trusted network. Open **Wi-Fi** on the J36, join that network and wait for **Conquest online**. New profiles use **Auto** so the board can work over a trusted USB data connection while Wi-Fi recovers. Choose **Interface → Wi-Fi** for wireless-only jobs. Previously saved wireless-only selections stay in effect.
+Flashing replaces the boot image's saved settings. After flashing, enable **Start LAN** in Conquest on a trusted network. Open **Wi-Fi** on the J36, join that network and wait for **Conquest online**. New profiles use **Auto**. With revision 1.04, Auto uses a configured OTG data host and avoids starting the radio on the same supply. A manual join overrides this for the current boot. Choose **Interface → Wi-Fi** for wireless-only jobs. Previously saved wireless-only selections stay in effect.
 
 Both images use the panel and USB driver from the adjacent Diamond checkout. Rescan waits for stable input and a settled USB data link before it tears down the old association and starts a passive scan. A saved network retries after 3 seconds, then 10 seconds, then every 30 seconds. **Scan unavailable** indicates a scan error. **Connection failed** indicates a join failure. **DHCP retry** indicates the board is waiting for an address. If the board restarts, see the [reconnection checks](#if-a-j36-worker-keeps-reconnecting) below.
 
 | J36 interface | Job routing |
 | --- | --- |
 | **Wi-Fi** | Wireless only. USB jobs stay blocked even while Wi-Fi reconnects. |
-| **Auto** | Tries the saved network after the three-second recovery window. Wi-Fi takes priority after the Conquest handshake. USB compute can resume if the session ends. |
+| **Auto** | USB when a host is configured. Tries the saved Wi-Fi profile after three seconds without a configured USB host. |
 | **USB Bridge** | Stops Wi-Fi and enables USB compute and page operations. |
+
+For LAN operation on a J36 that restarts with OTG alone through a hub, use the stable DC USB input and leave OTG disconnected. **USB 18** means the board is waiting for stable OTG input. Compute starts after five input samples of at least 4.6 V spaced 125 ms apart. Bulk work pauses if the measured input falls below 4.4 V or a sample fails. This guard cannot catch every transient or detect how much current the hub can provide. Conquest keeps the wired J36 serial session open between jobs and checks idle workers with a single HELLO.
 
 In wireless mode the board keeps USB power negotiation active and discards USB job data. When a J36 is online over Wi-Fi, Conquest stops reopening a J36 serial port after it fails the handshake. It probes a silent port again after 30 seconds, when the wireless sessions change or when the port disappears and returns. Other responsive wired boards stay available. After updating Conquest, quit the old process completely and relaunch the new app. Look for **Adaptive scratch** on the J36 card. Older Hyper Memory firmware still reports 3 MiB.
 

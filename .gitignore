@@ -245,3 +245,5 @@ Desktop.ini
 
 # The Windows resource compiler embeds this manifest.
 !/windows/panel.manifest
+
+/HyperRAM.app/
